@@ -1,0 +1,12 @@
+export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1}
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+export MKL_NUM_THREADS=${MKL_NUM_THREADS:-1}
+export PYTHONUNBUFFERED=1
+PYTHON=${PYTHON:-python}
+DEVICES=${DEVICES:-cuda:0,cuda:1,cuda:2,cuda:3}
+PARALLEL_MODE=${PARALLEL_MODE:-hybrid}
+SPARSE=(--hac "${HAC:-nw}" --devices "$DEVICES" --parallel-mode "$PARALLEL_MODE" --n-alphas "${N_ALPHAS:-200}" --alpha-min-ratio "${ALPHA_MIN_RATIO:-1e-8}" --refine-rounds "${REFINE_ROUNDS:-2}" --refine-points "${REFINE_POINTS:-4}" --design-mode "${DESIGN_MODE:-auto}" --save-level "${SAVE_LEVEL:-standard}" --save-figures --save-log --checkpoint-every "${CHECKPOINT_EVERY:-10}")
+
+if [[ -n ${CHUNK_SIZE:-} ]]; then SPARSE+=(--chunk-size "$CHUNK_SIZE"); fi
+
+printf "[launch] devices=%s, parallel=%s, design=%s, chunk=%s\n" "$DEVICES" "$PARALLEL_MODE" "${DESIGN_MODE:-auto}" "${CHUNK_SIZE:-auto}" >&2

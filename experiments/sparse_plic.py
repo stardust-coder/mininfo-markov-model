@@ -1,0 +1,124 @@
+"""Estimate a directed phase/VAR network from a new .npy data file."""
+import argparse
+import csv
+import json
+from pathlib import Path
+import numpy as np
+from mimm import torus_features, var_features, torus_groups, var_groups, phase_difference_features, phase_difference_groups, phase_amplitude_features, phase_amplitude_groups, select_plic
+from mimm.parallel_selection import select_plic_parallel
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--data',required=True,type=Path,help='(time, channels) .npy; radians for torus')
+    p.add_argument('--output',required=True,type=Path)
+    p.add_argument('--features',choices=['torus','var','phase-difference','phase-amplitude','custom'],default='torus')
+    p.add_argument('--custom-h',help='Importable module:function (edge layout)')
+    p.add_argument('--custom-components',type=int,default=1)
+    p.add_argument('--refine-rounds',type=int,default=2)
+    p.add_argument('--refine-points',type=int,default=4)
+    p.add_argument('--refine-window',type=int,default=1)
+    p.add_argument('--order',type=int,default=1)
+    p.add_argument('--device',default='cpu')
+    p.add_argument('--devices',help='Comma-separated devices, overrides --device')
+    p.add_argument('--parallel-mode',choices=['sequential','cold','block-warm','hybrid'],default='sequential')
+    p.add_argument('--torch-threads',type=int,default=1)
+    p.add_argument('--chunk-size',type=int,default=None)
+    p.add_argument('--design-mode',choices=['auto','cached','cpu-cache','matrix-free'],default='auto')
+    p.add_argument('--n-alphas',type=int,default=200)
+    p.add_argument('--alpha-min-ratio',type=float,default=1e-8)
+    p.add_argument('--alphas',type=Path,help='Optional descending .npy grid on mean-loss scale')
+    p.add_argument('--weights',choices=['unit','sqrt-size'],default='unit')
+    p.add_argument('--l2',type=float,default=1e-5)
+    p.add_argument('--refit-ridge',type=float,default=1e-5)
+    p.add_argument('--hac',choices=['nw','politis'],default='nw')
+    p.add_argument('--bandwidth',type=int,default=None)
+    p.add_argument('--max-iter',type=int,default=5000)
+    p.add_argument('--tol',type=float,default=1e-7)
+    p.add_argument('--refit-max-iter',type=int,default=2000)
+    p.add_argument('--refit-tol',type=float,default=1e-7)
+    p.add_argument('--cold-start',action='store_true')
+    from .reporting import add_options,prepare,sha256,figures_sparse,atomic,edge_counts
+    add_options(p)
+    args=p.parse_args()
+    x=np.load(args.data,allow_pickle=False)
+    if x.ndim==1: x=x[:,None]
+    if x.ndim!=2: p.error('Expected (time, channels) data')
+    n,input_dim=x.shape; d=args.order
+    if d<1 or n-2*d<2 or input_dim<1 or not np.isfinite(x).all(): p.error("Require finite data, positive order and at least two exchangeable observations")
+    dim=input_dim
+    if args.features=='phase-amplitude':
+        if input_dim<2 or input_dim%2: p.error('Expected [phase block, amplitude block] with equal channel counts')
+        dim=input_dim//2
+    custom_source=None
+    if args.features=='custom':
+        import importlib, inspect
+        if not args.custom_h or ':' not in args.custom_h or args.custom_components<1: p.error('custom requires --custom-h module:function and positive --custom-components')
+        module,name=args.custom_h.split(':',1)
+        h=getattr(importlib.import_module(module),name)
+        c=args.custom_components
+        def group_fn(p,order): return np.repeat(var_groups(p,order),c)
+        custom_source=inspect.getsourcefile(h)
+        if n<d+1 or np.asarray(h(x[d::-1])).size!=d*dim*dim*c: p.error('custom h must return order * dim * dim * components features')
+    else:
+        if args.custom_h: p.error('--custom-h requires --features custom')
+        h,group_fn,c={'torus':(torus_features,torus_groups,4),'var':(var_features,var_groups,1),'phase-difference':(phase_difference_features,phase_difference_groups,2),'phase-amplitude':(phase_amplitude_features,phase_amplitude_groups,2)}[args.features]
+    devices=tuple(v.strip() for v in args.devices.split(',')) if args.devices else (args.device,)
+    N=n-2*d; B=N*(N-1)//2
+    groups=group_fn(dim,d); weights=np.ones(dim*dim) if args.weights=='unit' else None
+    args.output.mkdir(parents=True,exist_ok=True)
+    # Do not mix stale best-model files with results from a new run.
+
+    config={**vars(args),'data':str(args.data),'output':str(args.output),'alphas':str(args.alphas) if args.alphas else None,'n':n,'dim':dim,'input_dim':input_dim,'N':N,'B':B,'endpoint':'interior','loss_scale':'mean','support':'exact group zero','criterion':'plic_'+args.hac}
+    config.update(custom_h_sha256=sha256(custom_source) if custom_source else None,data_sha256=sha256(args.data),alphas_sha256=sha256(args.alphas) if args.alphas else None)
+    prepare(args,config)
+    def progress(r):
+        print(f"{r['index']+1}: alpha={r['alpha']:.6g} status={r['status']} groups={len(r['active_groups'])} PLIC={r.get('plic_'+args.hac,float('nan')):.8g} cache={r['cache_hit']}",flush=True)
+    result=select_plic_parallel(x,h,d,groups,weights,devices=devices,mode=args.parallel_mode,chunk_size=args.chunk_size,design_mode=args.design_mode,torch_threads=args.torch_threads,alphas=np.load(args.alphas,allow_pickle=False) if args.alphas else None,n_alphas=args.n_alphas,alpha_min_ratio=args.alpha_min_ratio,l2=args.l2,refit_ridge=args.refit_ridge,bandwidth=args.bandwidth,hac=args.hac,max_iter=args.max_iter,tol=args.tol,refit_max_iter=args.refit_max_iter,refit_tol=args.refit_tol,warm_start=not args.cold_start,progress=progress,refine_rounds=args.refine_rounds,refine_points=args.refine_points,refine_window=args.refine_window,checkpoint_dir=str(args.output/'checkpoints') if args.checkpoint_every else None,stats_dir=str(args.output/'plic_statistics') if args.save_level=='full' else None,event=lambda phase,i,n:print(f'{phase}: {i}/{n}',flush=True))
+    (args.output/'timing.json').write_text(json.dumps(result.timing,indent=2))
+    rows=result.records
+    total,offdiag=edge_counts(rows,dim)
+    for i,r in enumerate(rows):
+        r["n_edges"]=int(total[i]) if np.isfinite(total[i]) else None
+        r["n_cross_channel_edges"]=int(offdiag[i]) if np.isfinite(offdiag[i]) else None
+    for r in rows:
+        kkt=r.get('path_kkt')
+        r['path_kkt_over_alpha']=float(kkt/r['alpha']) if kkt is not None and np.isfinite(kkt) and r['alpha']>0 else None
+    fields=list(dict.fromkeys(k for r in rows for k in r))
+    with (args.output/'path.csv').open('w',newline='') as f:
+        w=csv.DictWriter(f,fieldnames=fields); w.writeheader(); w.writerows({**r,'active_groups':json.dumps(r['active_groups'])} for r in rows)
+    shape=(len(result.alphas),d,dim,dim,c)
+    np.savez_compressed(args.output/'path.npz',alphas=result.alphas,alpha_max=result.alpha_max,theta_path=result.theta_path.reshape(shape),refit_path=result.refit_path.reshape(shape),plic_nw=np.array([r.get('plic_nw',np.nan) for r in rows]),plic_politis=np.array([r.get('plic_politis',np.nan) for r in rows]),valid=np.array([r['status']=='ok' for r in rows]))
+    if result.best_index<0: raise SystemExit('No valid candidate; see path.csv')
+    theta=result.theta.reshape(d,dim,dim,c); refit=result.theta_refit.reshape(theta.shape)
+    W=np.sqrt(np.sum(theta**2,axis=(0,3))); Wr=np.sqrt(np.sum(refit**2,axis=(0,3)))
+    adj=np.zeros(dim*dim,dtype=np.uint8); adj[rows[result.best_index]['active_groups']]=1; adj=adj.reshape(dim,dim)
+    np.savez_compressed(args.output/'best_model.npz',theta=theta,theta_refit=refit,weights=W,weights_refit=Wr,adjacency=adj,alpha=result.best_alpha,plic=result.best_plic,criterion=result.criterion)
+    summary=dict(criterion=result.criterion,best_index=result.best_index,best_alpha=result.best_alpha,best_plic=result.best_plic,alpha_max=result.alpha_max,n_valid=sum(r['status']=='ok' for r in rows),n_candidates=len(rows),n_unique_valid_supports=len({tuple(r['active_groups']) for r in rows if r['status']=='ok'}),best=rows[result.best_index])
+    summary['min_plic_at_lower_grid_boundary']=bool(rows[-1]['status']=='ok' and rows[-1][result.criterion]==result.best_plic)
+    summary['min_plic_at_upper_grid_boundary']=bool(rows[0]['status']=='ok' and rows[0][result.criterion]==result.best_plic)
+    if summary['min_plic_at_lower_grid_boundary'] and result.alphas[-1]>0:
+        print('Note: minimum PLIC also occurs at the smallest evaluated lambda; consider a smaller alpha-min-ratio.',flush=True)
+    valid=[r for r in rows if r['status']=='ok']
+    summary['observed_edge_counts']=sorted({r['n_edges'] for r in valid})
+    summary['observed_cross_channel_edge_counts']=sorted({r['n_cross_channel_edges'] for r in valid})
+    summary['full_graph_evaluated']=dim*dim in summary['observed_edge_counts']
+    summary['n_valid_kkt_ge_alpha']=sum(r['path_kkt_over_alpha'] is not None and r['path_kkt_over_alpha']>=1 for r in valid)
+    if summary['min_plic_at_upper_grid_boundary']:
+        print('Note: minimum PLIC also occurs at the largest evaluated lambda.',flush=True)
+    if not summary['full_graph_evaluated']:
+        print('Note: no valid full-graph candidate was evaluated; this need not indicate a failure.',flush=True)
+    if summary['n_valid_kkt_ge_alpha']:
+        print('Note: some valid path fits have KKT residual >= lambda; small-lambda support precision may be limited (see path.csv).',flush=True)
+    (args.output/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False))
+    if args.save_level=='full':
+        histories={f'{kind}_{i}':v[j] for i,v in enumerate(result.histories) if v is not None for j,kind in enumerate(('objective','kkt'))}
+        atomic(args.output/'optimization_history.npz',lambda f:np.savez_compressed(f,**histories))
+        import shutil
+        shutil.copyfile(args.output/'plic_statistics'/rows[result.best_index]['statistics_file'],args.output/'plic_statistics.npz')
+    if args.save_figures: figures_sparse(args.output,result,W,Wr,adj,args.features)
+    if args.save_level=='minimal':
+        (args.output/'path.npz').unlink(); (args.output/'path.csv').unlink()
+    print(json.dumps(summary,indent=2))
+
+if __name__=='__main__': main()

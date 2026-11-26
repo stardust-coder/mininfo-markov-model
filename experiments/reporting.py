@@ -1,0 +1,223 @@
+"""Artifact helpers. Checkpoints are local, trusted run state (pickle)."""
+import argparse, contextlib, hashlib, json, logging, os, pickle, platform, sys, tempfile
+from pathlib import Path
+import numpy as np
+
+
+def add_options(p):
+    p.add_argument('--save-level',choices=['minimal','standard','full'],default='standard')
+    p.add_argument('--save-figures',action='store_true')
+    p.add_argument('--save-log',action='store_true')
+    p.add_argument('--checkpoint-every',type=int,default=0,help='0 disables; positive number of completed tasks per checkpoint (sparse path/refit: per task)')
+    p.add_argument('--resume',action='store_true')
+
+
+def sha256(path):
+    h=hashlib.sha256()
+    with open(path,'rb') as f:
+        for b in iter(lambda:f.read(1024*1024),b''): h.update(b)
+    return h.hexdigest()
+
+
+def atomic(path, writer):
+    path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(dir=path.parent,prefix='.tmp-')
+    try:
+        with os.fdopen(fd,'wb') as f:
+            writer(f); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+
+def json_write(path,value):
+    atomic(path,lambda f:f.write(json.dumps(value,indent=2,allow_nan=False).encode()))
+
+
+def checkpoint(path,value): atomic(path,lambda f:pickle.dump(value,f,protocol=4))
+def restore(path):
+    with open(path,'rb') as f: return pickle.load(f)  # trusted local run only
+
+
+def environment():
+    import scipy
+    from importlib.metadata import version, PackageNotFoundError
+    e=dict(python=sys.version,platform=platform.platform(),numpy=np.__version__,scipy=scipy.__version__,package='0.7.0',cpu_count=os.cpu_count(),thread_env={k:os.environ.get(k) for k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','CUDA_VISIBLE_DEVICES')})
+    try:
+        import torch
+        e.update(torch=torch.__version__,cuda=torch.version.cuda,cuda_available=torch.cuda.is_available(),gpus=[dict(name=torch.cuda.get_device_name(i),total_memory=torch.cuda.get_device_properties(i).total_memory) for i in range(torch.cuda.device_count())])
+    except ImportError: e['torch']=None
+    return e
+
+
+class Tee:
+    def __init__(self,a,b): self.a=a; self.b=b
+    def write(self,s): self.a.write(s); self.b.write(s); self.b.flush(); return len(s)
+    def flush(self): self.a.flush(); self.b.flush()
+
+
+def prepare(args,config):
+    out=args.output; out.mkdir(parents=True,exist_ok=True)
+    if args.checkpoint_every<0: raise ValueError('checkpoint-every must be nonnegative')
+    # Require identical computation settings, including save level and devices.
+    config={k:v for k,v in config.items() if k not in ('resume','save_log','save_figures','checkpoint_every')}; config['output_schema_version']='0.7.0'
+    if args.resume:
+        if not (out/'checkpoints').is_dir() or not (out/'config.json').exists(): raise ValueError('No checkpoint run to resume')
+        if json.loads((out/'config.json').read_text())!=config: raise ValueError('Resume configuration/input differs from original run')
+        if not args.checkpoint_every: args.checkpoint_every=1
+        import datetime
+        with (out/'resume_environment.jsonl').open('a') as f: f.write(json.dumps(dict(time=datetime.datetime.now(datetime.timezone.utc).isoformat(),**environment()))+'\n')
+    else:
+        if any(out.iterdir()): raise ValueError('Output directory must be empty')
+        json_write(out/'config.json',config)
+        json_write(out/'environment.json',environment())
+    if args.checkpoint_every: (out/'checkpoints').mkdir(exist_ok=True)
+    if args.save_log:
+        f=(out/'execution.log').open('a',buffering=1)
+        sys.stdout=Tee(sys.stdout,f); sys.stderr=Tee(sys.stderr,f)
+    if args.save_figures:
+        import matplotlib
+        matplotlib.use('Agg')
+        (out/'figures').mkdir(exist_ok=True)
+
+
+def edge_counts(records, dim):
+    """Edge-group IDs are target * dim + source; count each edge once."""
+    total = np.full(len(records), np.nan)
+    offdiag = total.copy()
+    for i, r in enumerate(records):
+        if r['status'] == 'path_failed':
+            continue
+        ids = set(r['active_groups'])
+        total[i] = len(ids)
+        offdiag[i] = sum(g // dim != g % dim for g in ids)
+    return total, offdiag
+
+
+def alpha_axis(ax, alphas, alpha_max):
+    """Normalize when defined; retain zero-alpha candidates on a symlog axis."""
+    x = np.asarray(alphas, float)
+    normalized = np.isfinite(alpha_max) and alpha_max > 0
+    if normalized: x = x / alpha_max
+    positive = x[x > 0]
+    if len(positive) == len(x): ax.set_xscale('log')
+    elif len(positive): ax.set_xscale('symlog', linthresh=float(positive.min()) / 2)
+    ax.set_xlabel('lambda / lambda_max' if normalized else 'lambda')
+    ax.invert_xaxis()
+    return x
+
+
+def figures_sparse(out,result,W,Wr,adj,features='torus'):
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import MaxNLocator
+    folder = out/'figures'; folder.mkdir(exist_ok=True,parents=True)
+    a = np.asarray(result.alphas); best = result.best_index
+    valid = np.array([r['status']=='ok' for r in result.records])
+    nw = np.array([r.get('plic_nw',np.nan) if ok else np.nan for r,ok in zip(result.records,valid)],float)
+    ft = np.array([r.get('plic_politis',np.nan) if ok else np.nan for r,ok in zip(result.records,valid)],float)
+    selected=ft if getattr(result,'criterion','plic_nw')=='plic_politis' else nw
+    selected_label='Politis' if getattr(result,'criterion','plic_nw')=='plic_politis' else 'NW'
+    iid = np.array([r.get('plic_iid',np.nan) if ok else np.nan for r,ok in zip(result.records,valid)],float)
+    total, offdiag = edge_counts(result.records, adj.shape[0])
+    pac = features == 'phase-amplitude'
+    fig, axs = plt.subplots(3,3,figsize=(18,14),layout='constrained')
+    params=np.array([r.get('n_parameters',np.nan) if ok else np.nan for r,ok in zip(result.records,valid)],float)
+    nonempty=valid & (total>0)
+    values=np.concatenate([nw[nonempty],ft[nonempty],iid[nonempty]])
+    values=values[np.isfinite(values)]
+    if values.size:
+        low,high=float(values.min()),float(values.max())
+        pad=max(.05*(high-low),1e-9*max(1.,abs(low),abs(high)))
+        limits=(low-pad,high+pad)
+    else:
+        limits=None
+    # Deduplicate support evaluations for model-size plots only.
+    unique=np.zeros(len(a),dtype=bool); seen=set()
+    for i,r in enumerate(result.records):
+        if not valid[i]: continue
+        key=tuple(sorted(r['active_groups']))
+        if key not in seen: unique[i]=True; seen.add(key)
+    def plic(ax,x,scatter=False,zoom=False):
+        shown=nonempty if zoom else valid
+        if scatter: shown=shown & unique
+        for y,label,marker,color in [(nw,'NW','o','tab:blue'),(iid,'IID','s','tab:orange'),(ft,'Politis','^','tab:green')]:
+            mask=shown & np.isfinite(y) & np.isfinite(x)
+            if not mask.any(): continue
+            if scatter:
+                ax.scatter(x[mask],y[mask],marker=marker,s=25,facecolors='none' if label=='IID' else color,edgecolors=color,alpha=.85,label=label)
+                sizes=np.unique(x[mask])
+                if len(sizes): ax.plot(sizes,[np.min(y[mask & (x==v)]) for v in sizes],color=color,linewidth=1,alpha=.65,label=f'Min {label} (observed)')
+            else:
+                ax.plot(x,np.where(mask,y,np.nan),marker=marker,markersize=3,markerfacecolor='none' if label=='IID' else color,color=color,linestyle='--' if label=='IID' else '-',alpha=.85,label=label)
+        if not scatter:
+            refined=np.array([r.get('refinement_round',0)>0 for r in result.records]) & shown & np.isfinite(selected)
+            if refined.any(): ax.scatter(x[refined],selected[refined],marker='+',s=40,color='black',label='Refined lambda')
+        if best>=0 and (nonempty[best] if zoom else valid[best]) and np.isfinite(x[best]) and np.isfinite(selected[best]):
+            ax.axvline(x[best],color='0.4',linestyle='--',linewidth=1)
+            ax.scatter(x[best],selected[best],marker='*',s=150,color='tab:red',zorder=5,label=f'Selected ({selected_label})')
+        if zoom:
+            if limits is not None: ax.set_ylim(*limits)
+            else: ax.text(.5,.5,'No valid nonempty models',transform=ax.transAxes,ha='center')
+            if best>=0 and valid[best] and total[best]==0:
+                ax.text(.02,.97,'Selected model is empty (see top row)',transform=ax.transAxes,va='top',fontsize='small')
+        ax.set_ylabel('PLIC'); ax.legend(fontsize='x-small'); ax.grid(alpha=.2)
+    for row in range(2):
+        zoom=row==1; suffix=' (nonempty models)' if zoom else ''
+        ax=axs[row,0]; x=alpha_axis(ax,a,result.alpha_max); plic(ax,x,zoom=zoom); ax.set_title('PLIC vs regularization'+suffix)
+        ax=axs[row,1]; plic(ax,total,True,zoom); ax.set(xlabel='Selected directed edges' if pac else 'Selected edges (including self-lags)',title='PLIC vs model size'+suffix,xlim=(-.5,adj.shape[0]**2+.5)); ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+        ax=axs[row,2]; plic(ax,params if pac else offdiag,True,zoom); ax.set(xlabel='Selected parameters' if pac else 'Selected edges (excluding self-lags)',title=('PLIC vs parameter count' if pac else 'PLIC vs cross-channel edges')+suffix); ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+        if not pac: ax.set_xlim(-.5,adj.shape[0]*(adj.shape[0]-1)+.5)
+    ax=axs[2,0]; x=alpha_axis(ax,a,result.alpha_max); path=np.asarray(result.theta_path,dtype=float).copy(); path[[r['status']=='path_failed' for r in result.records]]=np.nan; ax.plot(x,path.reshape(len(a),-1)); ax.set(ylabel='Coefficient',title='Regularization path')
+    if best>=0: ax.axvline(x[best],color='0.4',linestyle='--')
+    ax=axs[2,1]; x=alpha_axis(ax,a,result.alpha_max); ax.plot(x,total,'o-',markersize=3,label='All edges');
+    if not pac: ax.plot(x,offdiag,'s--',markersize=3,label='Cross-channel edges')
+    if best>=0: ax.axvline(x[best],color='0.4',linestyle='--')
+    ax.set(ylabel='Selected edges',title='Model size path'); ax.yaxis.set_major_locator(MaxNLocator(integer=True)); ax.legend(fontsize='small')
+    ax=axs[2,2]; x=alpha_axis(ax,a,result.alpha_max)
+    for key,label,factor in [('loglik','-2 log pseudo-likelihood',-2.),('bias_nw','NW correction',1.),('bias_iid','IID correction',1.),('bias_politis','Politis correction',1.)]:
+        y=np.array([r.get(key,np.nan) if ok else np.nan for r,ok in zip(result.records,nonempty)],float)*factor
+        if np.isfinite(y).any(): ax.plot(x,y,'o-',markersize=3,label=label)
+    ax.set_yscale('symlog',linthresh=1.)
+    if best>=0: ax.axvline(x[best],color='0.4',linestyle='--')
+    ax.set(ylabel='Criterion component (symlog)',title='PLIC components (nonempty models)'); ax.legend(fontsize='x-small'); ax.grid(alpha=.2)
+    fig.savefig(folder/'plic_path.png',dpi=160); plt.close(fig)
+    fig,axs=plt.subplots(1,3,figsize=(13,4.5),layout='constrained')
+    for ax,name,m in zip(axs,['Selected adjacency','Group Lasso weights','Refitted weights'],[adj,W,Wr]):
+        im=ax.imshow(m,vmin=0,**({'vmax':1} if name=='Selected adjacency' else {})); fig.colorbar(im,ax=ax); ax.set(title=name,xlabel='Phase source' if pac else 'Source',ylabel='Amplitude target' if pac else 'Target')
+    fig.savefig(folder/'network.png',dpi=160); plt.close(fig)
+    # Remove obsolete files from a resumed run only after successful rendering.
+    for name in ('regularization_path','active_edges','adjacency','weights','weights_refit'):
+        (folder/f'{name}.png').unlink(missing_ok=True)
+
+
+def figures_mc(out,case,rows,sensitivity=None):
+    import matplotlib.pyplot as plt
+    def save(name): plt.tight_layout(); plt.savefig(out/'figures'/f'case{case}_{name}.png',dpi=160); plt.close()
+    keys=['bias_mc_cv','bias_nw','bias_politis','bias_iid']; a=np.array([[r[k] for k in keys] for r in rows]); labels=['MC-CV','NW','Politis','IID']
+    plt.bar(labels,a.mean(0)); plt.ylabel('Mean bias'); save('bias_comparison')
+    def boxplot(data, names):
+        ax=plt.gca(); ax.boxplot(data); ax.set_xticks(range(1,len(names)+1)); ax.set_xticklabels(names)
+    boxplot(a,labels); save('bias_distribution')
+    boxplot(a[:,1:]-a[:,[0]],['NW - MC-CV','Politis - MC-CV','IID - MC-CV']); plt.axhline(0); save('bias_difference')
+    boxplot([[r[f'theta_{j}'] for r in rows] for j in range(4)],['cc','cs','sc','ss']); save('parameter_distribution')
+    if sensitivity:
+        plt.plot([r['bandwidth'] for r in sensitivity],[r['mean'] for r in sensitivity],'o-'); plt.axhline(a[:,0].mean(),linestyle='--'); plt.xlabel('Bandwidth'); plt.ylabel('Mean bias'); save('hac_sensitivity')
+
+
+def memory_start(device):
+    if str(device).startswith('cuda'):
+        import torch
+        torch.cuda.reset_peak_memory_stats(device)
+
+
+def memory_end(device):
+    rss=None
+    try:
+        import resource
+        rss=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*(1 if sys.platform=='darwin' else 1024)
+    except (ImportError,AttributeError): pass
+    alloc=reserved=None
+    if str(device).startswith('cuda'):
+        import torch
+        alloc=int(torch.cuda.max_memory_allocated(device)); reserved=int(torch.cuda.max_memory_reserved(device))
+    return dict(process_peak_rss_bytes=rss,cuda_peak_allocated_bytes=alloc,cuda_peak_reserved_bytes=reserved)
