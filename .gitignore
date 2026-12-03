@@ -1,11 +1,13 @@
 # Experiment results
 /results/*
 !/results/.gitkeep
+run.sh
 
 # Local datasets
 /data/*
 !/data/.gitkeep
 *.npy
+data_info.json
 
 # Python cache
 __pycache__/
