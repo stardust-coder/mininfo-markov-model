@@ -3,11 +3,13 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "mimm-ple-research"
-version = "0.7.0"
+version = "1.0.0"
 requires-python = ">=3.9"
 dependencies = ["numpy", "scipy"]
 [project.optional-dependencies]
 torch = ["torch>=2.0"]
 figures = ["matplotlib>=3.5"]
+graph = ["networkx>=3.2", "matplotlib>=3.5"]
+neural = ["mne>=1.6"]
 [tool.setuptools]
 packages = ["mimm", "experiments"]

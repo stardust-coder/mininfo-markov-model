@@ -32,9 +32,9 @@ class SelectionResult:
     def theta_refit(self): return self.refit_path[self._best()].copy()
 
 
-def select_plic(D, groups=None, weights=None, *, alphas=None, n_alphas=30,
-                alpha_min_ratio=1e-3, l2=1e-5, refit_ridge=1e-5,
-                bandwidth=None, max_iter=5000, tol=1e-7,
+def select_plic(D, groups=None, weights=None, *, alphas=None, n_alphas=81,
+                alpha_min_ratio=1e-8, l2=1e-5, refit_ridge=1e-5,
+                bandwidth=None, max_iter=5000, tol=1e-6,
                 refit_max_iter=2000, refit_tol=1e-7, warm_start=True,
                 progress=None, hac="nw"):
     """Minimize the selected HAC PLIC over converged candidate supports, on all pairs.
@@ -81,10 +81,10 @@ def select_plic(D, groups=None, weights=None, *, alphas=None, n_alphas=30,
                             if not rf.success or not np.isfinite(t).all(): raise RuntimeError('Refit did not converge: '+str(rinfo))
                         else:
                             t=np.empty(0); rinfo=dict(refit_kkt=0.,refit_iterations=0)
-                        ic=sub.plic(t,ridge=refit_ridge,bandwidth=bandwidth)
-                        summary={k:float(ic[k]) for k in ('loglik','bias_iid','bias_nw','plic_iid','plic_nw','bias_politis','plic_politis','condition_number')}
+                        ic=sub.plic(t,ridge=refit_ridge,bandwidth=bandwidth,compute_politis=hac=="politis")
+                        summary={k:float(ic[k]) for k in ('loglik','bias_iid','bias_nw','plic_iid','plic_nw','bias_politis','plic_politis','condition_number') if k in ic}
                         if not np.isfinite(list(summary.values())).all(): raise ValueError('Nonfinite PLIC diagnostics')
-                        cache[key]=(t.copy(),dict(status='ok',bandwidth=int(ic['bandwidth']),politis_bandwidth_max=int(ic['politis_bandwidth'].max()) if len(cols) else 0,politis_psd_clipped=ic['politis_psd_clipped'],politis_fallback_count=ic['politis_fallback_count'],**rinfo,**summary))
+                        cache[key]=(t.copy(),dict(status='ok',bandwidth=int(ic['bandwidth']),politis_computed=ic['politis_computed'],**(dict(politis_bandwidth_max=int(ic['politis_bandwidth'].max()) if len(cols) else 0,politis_psd_clipped=ic['politis_psd_clipped'],politis_fallback_count=ic['politis_fallback_count']) if hac=='politis' else {}),**rinfo,**summary))
                     except (ValueError,RuntimeError,np.linalg.LinAlgError) as exc:
                         cache[key]=(None,dict(status='refit_failed',error=str(exc)))
                 t,info=cache[key]; row.update(info)

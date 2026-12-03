@@ -42,7 +42,7 @@ def restore(path):
 def environment():
     import scipy
     from importlib.metadata import version, PackageNotFoundError
-    e=dict(python=sys.version,platform=platform.platform(),numpy=np.__version__,scipy=scipy.__version__,package='0.7.0',cpu_count=os.cpu_count(),thread_env={k:os.environ.get(k) for k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','CUDA_VISIBLE_DEVICES')})
+    e=dict(python=sys.version,platform=platform.platform(),numpy=np.__version__,scipy=scipy.__version__,package='1.0.0',cpu_count=os.cpu_count(),thread_env={k:os.environ.get(k) for k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','CUDA_VISIBLE_DEVICES')})
     try:
         import torch
         e.update(torch=torch.__version__,cuda=torch.version.cuda,cuda_available=torch.cuda.is_available(),gpus=[dict(name=torch.cuda.get_device_name(i),total_memory=torch.cuda.get_device_properties(i).total_memory) for i in range(torch.cuda.device_count())])

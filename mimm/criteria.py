@@ -1,7 +1,8 @@
 """Appendix PLIC: complete pair designs, float64, mean-loss convention."""
+import time
 import numpy as np
 from scipy.special import expit
-from scipy.linalg import solve
+from scipy.linalg import cho_factor, cho_solve, eigvalsh
 from .hac import politis_hac
 
 
@@ -28,25 +29,35 @@ def plic(D, theta, pairs, n_endpoints, *, ridge=0., bandwidth=None, chunk_size=6
     return _finish_plic(ll,J,phi,B,N,ridge,bandwidth,compute_politis=compute_politis)
 
 
-def _finish_plic(ll,J,phi,B,N,ridge,bandwidth,*,compute_politis=True):
+def _finish_plic(ll,J,phi,B,N,ridge,bandwidth,*,compute_politis=True,covariances=None):
     k=J.shape[0]
     if not np.isfinite(ridge) or ridge<0: raise ValueError("Invalid ridge")
     q=max(1,min(int(np.floor(4*(N/100)**(2/9))),N-1)) if bandwidth is None else bandwidth
     if not isinstance(q,(int,np.integer)) or not 0<=q<N: raise ValueError('Invalid bandwidth')
-    I=4*phi.T@phi/N
-    psi=phi-phi.mean(0); NW=psi.T@psi/N
-    for h in range(1,q+1):
-        G=psi[h:].T@psi[:-h]/N; NW+=(1-h/(q+1))*(G+G.T)
-    NW*=4
+    start=time.perf_counter()
+    if covariances is None:
+        I=4*phi.T@phi/N
+        psi=phi-phi.mean(0); NW=psi.T@psi/N
+        for h in range(1,q+1):
+            G=psi[h:].T@psi[:-h]/N; NW+=(1-h/(q+1))*(G+G.T)
+        NW*=4
+    else:
+        I,NW=covariances
+    nw_seconds=time.perf_counter()-start
+    start=time.perf_counter()
     A=J+ridge*np.eye(k)
     if k:
-        if np.linalg.eigvalsh(A)[0]<=0: raise np.linalg.LinAlgError('Nonpositive sensitivity matrix')
-        bi=B/N*np.trace(solve(A,I,assume_a='pos')); bn=B/N*np.trace(solve(A,NW,assume_a='pos'))
-    else: bi=bn=0.
-    result=dict(loglik=float(ll),bias_iid=float(bi),bias_nw=float(bn),plic_iid=float(-2*ll+2*bi),plic_nw=float(-2*ll+2*bn),J=J,I=I,I_NW=NW,phi=phi,bandwidth=q,condition_number=float(np.linalg.cond(A)) if k else 1.)
+        eig=eigvalsh(A)
+        if eig[0]<=0: raise np.linalg.LinAlgError('Nonpositive sensitivity matrix')
+        factor=cho_factor(A)
+        bi=B/N*np.trace(cho_solve(factor,I)); bn=B/N*np.trace(cho_solve(factor,NW))
+        cond=float(eig[-1]/eig[0])
+    else: bi=bn=0.; cond=1.; eig=np.ones(1)
+    result=dict(loglik=float(ll),bias_iid=float(bi),bias_nw=float(bn),plic_iid=float(-2*ll+2*bi),plic_nw=float(-2*ll+2*bn),J=J,I=I,I_NW=NW,phi=phi,bandwidth=q,condition_number=cond,sensitivity_min_eigenvalue=float(eig[0]),sensitivity_max_eigenvalue=float(eig[-1]),parameter_endpoint_ratio=k/N,nw_rank_upper_bound=min(k,N-1),plic_hac_seconds=nw_seconds,plic_solve_seconds=time.perf_counter()-start,politis_computed=bool(compute_politis),plic_politis_seconds=0.)
 
     if compute_politis:
+        start=time.perf_counter()
         ft=politis_hac(phi)
-        bp=float(B/N*np.trace(solve(A,ft['I_POLITIS'],assume_a='pos'))) if k else 0.
-        result.update(ft,bias_politis=bp,plic_politis=float(-2*ll+2*bp))
+        bp=float(B/N*np.trace(cho_solve(factor,ft['I_POLITIS']))) if k else 0.
+        result.update(ft,bias_politis=bp,plic_politis=float(-2*ll+2*bp),plic_politis_seconds=time.perf_counter()-start)
     return result

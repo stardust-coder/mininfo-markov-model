@@ -1,5 +1,6 @@
 """Estimate a directed phase/VAR network from a new .npy data file."""
 import argparse
+from functools import partial
 import csv
 import json
 from pathlib import Path
@@ -15,17 +16,20 @@ def main():
     p.add_argument('--features',choices=['torus','var','phase-difference','phase-amplitude','custom'],default='torus')
     p.add_argument('--custom-h',help='Importable module:function (edge layout)')
     p.add_argument('--custom-components',type=int,default=1)
-    p.add_argument('--refine-rounds',type=int,default=2)
+    p.add_argument('--refine-rounds',type=int,default=0)
     p.add_argument('--refine-points',type=int,default=4)
     p.add_argument('--refine-window',type=int,default=1)
-    p.add_argument('--order',type=int,default=1)
+    p.add_argument('--order',type=int,default=1,help='Use every lag from 1 to order')
+    p.add_argument('--target-multiplier',type=int,default=1)
+    p.add_argument('--source-multiplier',type=int,default=1)
+    p.add_argument('--pac-phase-difference',action='store_true',help='Modulate amplitude by generalized phase difference instead of source phase')
     p.add_argument('--device',default='cpu')
     p.add_argument('--devices',help='Comma-separated devices, overrides --device')
-    p.add_argument('--parallel-mode',choices=['sequential','cold','block-warm','hybrid'],default='sequential')
+    p.add_argument('--parallel-mode',choices=['sequential','cold','block-warm','hybrid'],default='block-warm')
     p.add_argument('--torch-threads',type=int,default=1)
-    p.add_argument('--chunk-size',type=int,default=None)
-    p.add_argument('--design-mode',choices=['auto','cached','cpu-cache','matrix-free'],default='auto')
-    p.add_argument('--n-alphas',type=int,default=200)
+    p.add_argument('--chunk-size',type=int,default=8192)
+    p.add_argument('--design-mode',choices=['auto','cached','cpu-cache','matrix-free'],default='cached')
+    p.add_argument('--n-alphas',type=int,default=81)
     p.add_argument('--alpha-min-ratio',type=float,default=1e-8)
     p.add_argument('--alphas',type=Path,help='Optional descending .npy grid on mean-loss scale')
     p.add_argument('--weights',choices=['unit','sqrt-size'],default='unit')
@@ -34,13 +38,21 @@ def main():
     p.add_argument('--hac',choices=['nw','politis'],default='nw')
     p.add_argument('--bandwidth',type=int,default=None)
     p.add_argument('--max-iter',type=int,default=5000)
-    p.add_argument('--tol',type=float,default=1e-7)
+    p.add_argument('--path-solver',choices=['prox-newton','fista'],default='prox-newton')
+    p.add_argument('--relative-tol',type=float,default=1e-3,help='0 disables relative KKT bound')
+    p.add_argument('--refine-max-intervals',type=int,default=8)
+    p.add_argument('--tol',type=float,default=1e-6)
     p.add_argument('--refit-max-iter',type=int,default=2000)
     p.add_argument('--refit-tol',type=float,default=1e-7)
     p.add_argument('--cold-start',action='store_true')
     from .reporting import add_options,prepare,sha256,figures_sparse,atomic,edge_counts
     add_options(p)
+    p.set_defaults(save_level="full", checkpoint_every=1)
     args=p.parse_args()
+    if min(args.target_multiplier,args.source_multiplier)<1: p.error('Phase multipliers must be positive integers')
+    if args.pac_phase_difference and args.features!='phase-amplitude': p.error('--pac-phase-difference requires phase-amplitude')
+    if args.features in ('var','custom') and (args.target_multiplier!=1 or args.source_multiplier!=1): p.error('Phase multipliers require built-in phase features')
+    if args.features=='phase-amplitude' and not args.pac_phase_difference and args.target_multiplier!=1: p.error('PAC target multiplier requires --pac-phase-difference')
     x=np.load(args.data,allow_pickle=False)
     if x.ndim==1: x=x[:,None]
     if x.ndim!=2: p.error('Expected (time, channels) data')
@@ -63,6 +75,10 @@ def main():
     else:
         if args.custom_h: p.error('--custom-h requires --features custom')
         h,group_fn,c={'torus':(torus_features,torus_groups,4),'var':(var_features,var_groups,1),'phase-difference':(phase_difference_features,phase_difference_groups,2),'phase-amplitude':(phase_amplitude_features,phase_amplitude_groups,2)}[args.features]
+    if args.features in ('torus','phase-difference','phase-amplitude'):
+        options=dict(target_multiplier=args.target_multiplier,source_multiplier=args.source_multiplier)
+        if args.features=='phase-amplitude': options['phase_difference']=args.pac_phase_difference
+        h=partial(h,**options)
     devices=tuple(v.strip() for v in args.devices.split(',')) if args.devices else (args.device,)
     N=n-2*d; B=N*(N-1)//2
     groups=group_fn(dim,d); weights=np.ones(dim*dim) if args.weights=='unit' else None
@@ -72,9 +88,22 @@ def main():
     config={**vars(args),'data':str(args.data),'output':str(args.output),'alphas':str(args.alphas) if args.alphas else None,'n':n,'dim':dim,'input_dim':input_dim,'N':N,'B':B,'endpoint':'interior','loss_scale':'mean','support':'exact group zero','criterion':'plic_'+args.hac}
     config.update(custom_h_sha256=sha256(custom_source) if custom_source else None,data_sha256=sha256(args.data),alphas_sha256=sha256(args.alphas) if args.alphas else None)
     prepare(args,config)
+    # Preserve matching input metadata and optional truth for downstream analysis.
+    if not args.resume:
+        import shutil
+        meta_path=args.data.with_name('data_info.json' if args.data.name=='data.npy' else args.data.stem+'_info.json')
+        if meta_path.is_file():
+            meta=json.loads(meta_path.read_text())
+            if meta.get('data_sha256')==config['data_sha256']:
+                (args.output/'data_info.json').write_text(json.dumps(meta,indent=2))
+                truth=meta.get('true_graph')
+                if truth and Path(truth).name==truth:
+                    shutil.copyfile(meta_path.parent/truth,args.output/'true_graph.npy')
+            else:
+                print('Ignoring input metadata: data hash mismatch',flush=True)
     def progress(r):
         print(f"{r['index']+1}: alpha={r['alpha']:.6g} status={r['status']} groups={len(r['active_groups'])} PLIC={r.get('plic_'+args.hac,float('nan')):.8g} cache={r['cache_hit']}",flush=True)
-    result=select_plic_parallel(x,h,d,groups,weights,devices=devices,mode=args.parallel_mode,chunk_size=args.chunk_size,design_mode=args.design_mode,torch_threads=args.torch_threads,alphas=np.load(args.alphas,allow_pickle=False) if args.alphas else None,n_alphas=args.n_alphas,alpha_min_ratio=args.alpha_min_ratio,l2=args.l2,refit_ridge=args.refit_ridge,bandwidth=args.bandwidth,hac=args.hac,max_iter=args.max_iter,tol=args.tol,refit_max_iter=args.refit_max_iter,refit_tol=args.refit_tol,warm_start=not args.cold_start,progress=progress,refine_rounds=args.refine_rounds,refine_points=args.refine_points,refine_window=args.refine_window,checkpoint_dir=str(args.output/'checkpoints') if args.checkpoint_every else None,stats_dir=str(args.output/'plic_statistics') if args.save_level=='full' else None,event=lambda phase,i,n:print(f'{phase}: {i}/{n}',flush=True))
+    result=select_plic_parallel(x,h,d,groups,weights,devices=devices,mode=args.parallel_mode,chunk_size=args.chunk_size,design_mode=args.design_mode,torch_threads=args.torch_threads,alphas=np.load(args.alphas,allow_pickle=False) if args.alphas else None,n_alphas=args.n_alphas,alpha_min_ratio=args.alpha_min_ratio,l2=args.l2,refit_ridge=args.refit_ridge,bandwidth=args.bandwidth,hac=args.hac,path_solver=args.path_solver,relative_tol=args.relative_tol,refine_max_intervals=args.refine_max_intervals,max_iter=args.max_iter,tol=args.tol,refit_max_iter=args.refit_max_iter,refit_tol=args.refit_tol,warm_start=not args.cold_start,progress=progress,refine_rounds=args.refine_rounds,refine_points=args.refine_points,refine_window=args.refine_window,checkpoint_dir=str(args.output/'checkpoints') if args.checkpoint_every else None,stats_dir=str(args.output/'plic_statistics') if args.save_level=='full' else None,event=lambda phase,i,n:print(f'{phase}: {i}/{n}',flush=True))
     (args.output/'timing.json').write_text(json.dumps(result.timing,indent=2))
     rows=result.records
     total,offdiag=edge_counts(rows,dim)
@@ -93,7 +122,7 @@ def main():
     theta=result.theta.reshape(d,dim,dim,c); refit=result.theta_refit.reshape(theta.shape)
     W=np.sqrt(np.sum(theta**2,axis=(0,3))); Wr=np.sqrt(np.sum(refit**2,axis=(0,3)))
     adj=np.zeros(dim*dim,dtype=np.uint8); adj[rows[result.best_index]['active_groups']]=1; adj=adj.reshape(dim,dim)
-    np.savez_compressed(args.output/'best_model.npz',theta=theta,theta_refit=refit,weights=W,weights_refit=Wr,adjacency=adj,alpha=result.best_alpha,plic=result.best_plic,criterion=result.criterion)
+    np.savez_compressed(args.output/'best_model.npz',theta=theta,theta_refit=refit,weights=W,weights_refit=Wr,adjacency=adj,alpha=result.best_alpha,plic=result.best_plic,criterion=result.criterion,target_multiplier=args.target_multiplier,source_multiplier=args.source_multiplier,pac_phase_difference=args.pac_phase_difference,order=d)
     summary=dict(criterion=result.criterion,best_index=result.best_index,best_alpha=result.best_alpha,best_plic=result.best_plic,alpha_max=result.alpha_max,n_valid=sum(r['status']=='ok' for r in rows),n_candidates=len(rows),n_unique_valid_supports=len({tuple(r['active_groups']) for r in rows if r['status']=='ok'}),best=rows[result.best_index])
     summary['min_plic_at_lower_grid_boundary']=bool(rows[-1]['status']=='ok' and rows[-1][result.criterion]==result.best_plic)
     summary['min_plic_at_upper_grid_boundary']=bool(rows[0]['status']=='ok' and rows[0][result.criterion]==result.best_plic)

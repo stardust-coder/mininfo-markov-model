@@ -5,6 +5,7 @@
 # Local datasets
 /data/*
 !/data/.gitkeep
+*.npy
 
 # Python cache
 __pycache__/

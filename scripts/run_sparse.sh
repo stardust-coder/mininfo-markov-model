@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# -lt 1 ]]; then echo "Usage: bash scripts/run_sparse.sh DATA.npy [sparse options]" >&2; exit 2; fi
-DATA=$1; shift
+DATA=${DATA:-data.npy}
+if [[ $# -gt 0 && $1 != -* ]]; then DATA=$1; shift; fi
 [[ $DATA = /* ]] || DATA="$PWD/$DATA"
 cd "$(dirname "$0")/.."
 source scripts/common.sh
-exec "$PYTHON" -m experiments.sparse_plic --data "$DATA" --features "${FEATURES:-var}" --order "${ORDER:-1}" --output "${OUTPUT:-results/sparse}" "${SPARSE[@]}" "$@"
+HARMONICS=(--target-multiplier "${TARGET_MULTIPLIER:-1}" --source-multiplier "${SOURCE_MULTIPLIER:-1}")
+if [[ ${PAC_PHASE_DIFFERENCE:-0} == 1 ]]; then HARMONICS+=(--pac-phase-difference); fi
+exec "$PYTHON" -m experiments.sparse_plic --data "$DATA" --features "${FEATURES:-var}" --order "${ORDER:-1}" --output "${OUTPUT:-results/sparse}" "${SPARSE[@]}" "${HARMONICS[@]}" "$@"

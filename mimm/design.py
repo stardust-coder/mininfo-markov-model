@@ -1,6 +1,6 @@
 """Reference and local implementations of the SAME swap statistic."""
 import numpy as np
-from .features import var_features, torus_features
+from .features import var_features, torus_features, _feature_spec
 
 
 def pair_indices(n, order, max_pairs=None, seed=0, endpoint='interior'):
@@ -32,11 +32,12 @@ def build_design(x,h,order,*,max_pairs=None,seed=0,backend='auto',pairs=None,end
     d=order; n=len(x)
     pairs=pair_indices(n,d,max_pairs,seed,endpoint) if pairs is None else np.asarray(pairs)
     if pairs.ndim!=2 or pairs.shape[1]!=2 or not len(pairs) or not np.issubdtype(pairs.dtype,np.integer) or np.any(pairs<d) or np.any(pairs>=n-d-(endpoint=='official')) or np.any(pairs[:,0]==pairs[:,1]): raise ValueError('Invalid pairs')
-    if backend=='auto': backend='vectorized' if h in (var_features,torus_features) else 'local'
+    base,m,n_multiplier,_=_feature_spec(h)
+    if backend=='auto': backend='vectorized' if base in (var_features,torus_features) else 'local'
     if backend=='vectorized':
-        if h not in (var_features,torus_features): raise ValueError('No specialized implementation for h')
+        if base not in (var_features,torus_features): raise ValueError('No specialized implementation for h')
         from .accelerated import bilinear_design
-        D=bilinear_design(x,d,pairs,h is torus_features,chunk_size)
+        D=bilinear_design(x,d,pairs,base is torus_features,chunk_size,m,n_multiplier)
     elif backend in ('reference','local'):
         cache=np.stack([np.asarray(h(x[t-d:t+1][::-1]),float).reshape(-1) for t in range(d,n)])
         D=np.empty((len(pairs),cache.shape[1])); z=x.copy()

@@ -8,7 +8,7 @@ import time
 import numpy as np
 import torch
 from scipy.optimize import minimize, OptimizeResult
-from .features import ar_features, var_features, torus_features, phase_difference_features, phase_amplitude_features
+from .features import ar_features, var_features, torus_features, phase_difference_features, phase_amplitude_features, _feature_spec
 from .groups import _groups
 from .criteria import _finish_plic
 
@@ -49,15 +49,24 @@ class TorchDesign:
         self.chunk_size=int(chunk_size) if chunk_size is not None else max(1,min(self.B,262144 if self.device.type=='cuda' else 65536,max(1,int(min(free*.08,128*1024**2)/(8*max(1,self.k)*8)))))
         a=torch.arange(self.N,device=self.device,dtype=torch.int64)
         self.offset=a*(2*self.N-a-1)//2
-        self.phase=h is phase_difference_features
-        self.pac=h is phase_amplitude_features
-        self.special=h in (var_features,torus_features,phase_difference_features,phase_amplitude_features) or (h is ar_features and x.shape[1]==1)
+        base,m,n,self.pac_difference=_feature_spec(h)
+        self.phase=base is phase_difference_features
+        self.pac=base is phase_amplitude_features
+        self.special=base in (var_features,torus_features,phase_difference_features,phase_amplitude_features) or (base is ar_features and x.shape[1]==1)
         if self.special:
             v=self.tensor(x)
-            self.u=torch.stack((v.cos(),v.sin()),dim=-1) if h is torus_features else v[...,None]
-            if self.pac:
+            self.u=v[...,None]
+            self.u_source=self.u
+            if base is torus_features:
+                a=m*v; b=n*v
+                self.u=torch.stack((a.cos(),a.sin()),dim=-1)
+                self.u_source=self.u if m==n else torch.stack((b.cos(),b.sin()),dim=-1)
+            elif self.phase:
+                self.phase_target=m*v; self.phase_source=n*v
+            elif self.pac:
                 phase=v[:,:v.shape[1]//2]
-                self.pac_trig=torch.stack((phase.cos(),phase.sin()),-1)
+                self.phase_target=m*phase; self.phase_source=n*phase
+                self.pac_trig=torch.stack((self.phase_source.cos(),self.phase_source.sin()),-1)
         else:
             self.cache=np.stack([np.asarray(h(x[t-order:t+1][::-1]),float).reshape(-1) for t in range(order,len(x))])
             if not np.isfinite(self.cache).all(): raise ValueError('Nonfinite feature')
@@ -96,7 +105,7 @@ class TorchDesign:
         if self.pac:
             return self._pac_features(i,j)
         if self.special:
-            u=self.u
+            u=self.u; v=self.u_source
             def swapped(t): return torch.where(t==i,j,torch.where(t==j,i,t))
             blocks=[]
             for lag in range(1,self.d+1):
@@ -105,8 +114,8 @@ class TorchDesign:
                 for a,t in enumerate(ts):
                     valid=torch.ones_like(t,dtype=torch.bool)
                     for previous in ts[:a]: valid &= t!=previous
-                    before=torch.einsum('bia,bjc->bijac',u[t],u[t-lag])
-                    after=torch.einsum('bia,bjc->bijac',u[swapped(t)],u[swapped(t-lag)])
+                    before=torch.einsum('bia,bjc->bijac',u[t],v[t-lag])
+                    after=torch.einsum('bia,bjc->bijac',u[swapped(t)],v[swapped(t-lag)])
                     block+=(before-after)*valid[:,None,None,None,None]
                 blocks.append(block.reshape(len(i),-1))
             return torch.cat(blocks,dim=1)
@@ -125,7 +134,7 @@ class TorchDesign:
 
     def _phase_features(self,i,j,columns=None):
         # i,j are absolute time indices here. Directly generate selected columns.
-        u=self.u[...,0]; p=u.shape[1]
+        u=self.phase_target; v=self.phase_source; p=u.shape[1]
         def swap(t): return torch.where(t==i,j,torch.where(t==j,i,t))
         if columns is None:
             blocks=[]
@@ -134,8 +143,8 @@ class TorchDesign:
                 for q,t in enumerate(times):
                     valid=torch.ones_like(t,dtype=torch.bool)
                     for old in times[:q]: valid &= t!=old
-                    a=u[t,:,None]-u[t-lag,None,:]
-                    b=u[swap(t),:,None]-u[swap(t-lag),None,:]
+                    a=u[t,:,None]-v[t-lag,None,:]
+                    b=u[swap(t),:,None]-v[swap(t-lag),None,:]
                     out+=torch.stack((a.cos()-b.cos(),a.sin()-b.sin()),-1)*valid[:,None,None,None]
                 blocks.append(out.reshape(len(i),-1))
             return torch.cat(blocks,dim=1)
@@ -145,8 +154,8 @@ class TorchDesign:
             for q,t in enumerate(times):
                 valid=torch.ones_like(t,dtype=torch.bool)
                 for old in times[:q]: valid &= t!=old
-                a=u[t[:,None],target]-u[(t-lag)[:,None],source]
-                b=u[swap(t)[:,None],target]-u[swap(t-lag)[:,None],source]
+                a=u[t[:,None],target]-v[(t-lag)[:,None],source]
+                b=u[swap(t)[:,None],target]-v[swap(t-lag)[:,None],source]
                 block+=torch.where(component==0,a.cos()-b.cos(),a.sin()-b.sin())*valid[:,None]
             out[:,loc]=block
         return out
@@ -162,8 +171,14 @@ class TorchDesign:
                 for q,t in enumerate(times):
                     valid=torch.ones_like(t,dtype=torch.bool)
                     for old in times[:q]: valid &= t!=old
-                    a=amp[t,:,None,None]*trig[t-lag,None,:,:]
-                    b=amp[swap(t),:,None,None]*trig[swap(t-lag),None,:,:]
+                    if self.pac_difference:
+                        x=self.phase_target[t,:,None]-self.phase_source[t-lag,None,:]
+                        y=self.phase_target[swap(t),:,None]-self.phase_source[swap(t-lag),None,:]
+                        a=amp[t,:,None,None]*torch.stack((x.cos(),x.sin()),-1)
+                        b=amp[swap(t),:,None,None]*torch.stack((y.cos(),y.sin()),-1)
+                    else:
+                        a=amp[t,:,None,None]*trig[t-lag,None,:,:]
+                        b=amp[swap(t),:,None,None]*trig[swap(t-lag),None,:,:]
                     out+=(a-b)*valid[:,None,None,None]
                 blocks.append(out.reshape(len(i),-1))
             return torch.cat(blocks,dim=1)
@@ -173,8 +188,14 @@ class TorchDesign:
             for q,t in enumerate(times):
                 valid=torch.ones_like(t,dtype=torch.bool)
                 for old in times[:q]: valid &= t!=old
-                a=amp[t[:,None],target]*trig[(t-lag)[:,None],source,component]
-                b=amp[swap(t)[:,None],target]*trig[swap(t-lag)[:,None],source,component]
+                if self.pac_difference:
+                    x=self.phase_target[t[:,None],target]-self.phase_source[(t-lag)[:,None],source]
+                    y=self.phase_target[swap(t)[:,None],target]-self.phase_source[swap(t-lag)[:,None],source]
+                    a=amp[t[:,None],target]*torch.where(component==0,x.cos(),x.sin())
+                    b=amp[swap(t)[:,None],target]*torch.where(component==0,y.cos(),y.sin())
+                else:
+                    a=amp[t[:,None],target]*trig[(t-lag)[:,None],source,component]
+                    b=amp[swap(t)[:,None],target]*trig[swap(t-lag)[:,None],source,component]
                 block+=(a-b)*valid[:,None]
             out[:,loc]=block
         return out
@@ -209,7 +230,8 @@ class TorchDesign:
         return out.cpu().numpy()
 
     @torch.no_grad()
-    def plic(self,theta,*,ridge=0.,bandwidth=None):
+    def plic(self,theta,*,ridge=0.,bandwidth=None,compute_politis=True):
+        start=time.perf_counter()
         t=self.tensor(theta); J=t.new_zeros((self.k,self.k)); phi=t.new_zeros((self.N,self.k)); ll=t.new_zeros(())
         for i,j,D in self.chunks():
             z=D@t; v=torch.sigmoid(-z); ll-=torch.nn.functional.softplus(-z).sum()
@@ -217,7 +239,24 @@ class TorchDesign:
             scores=v[:,None]*D
             phi.index_add_(0,i,scores); phi.index_add_(0,j,scores)
         # Shared reference finalization (small k^2 and N*k arrays).
-        return _finish_plic(float(ll),J.cpu().numpy()/self.B,phi.cpu().numpy()/(self.N-1),self.B,self.N,ridge,bandwidth)
+        ll=float(ll); J=J.cpu().numpy()/self.B; phi=phi/(self.N-1)
+        pair_seconds=time.perf_counter()-start
+        covariances=None; hac_seconds=0.
+        if self.device.type=='cuda':
+            q=max(1,min(int(np.floor(4*(self.N/100)**(2/9))),self.N-1)) if bandwidth is None else bandwidth
+            if not isinstance(q,(int,np.integer)) or not 0<=q<self.N: raise ValueError('Invalid bandwidth')
+            start=time.perf_counter()
+            I=4*phi.T@phi/self.N
+            psi=phi-phi.mean(0); NW=psi.T@psi/self.N
+            for h in range(1,q+1):
+                G=psi[h:].T@psi[:-h]/self.N
+                NW+=(1-h/(q+1))*(G+G.T)
+            covariances=(I.cpu().numpy(),(4*NW).cpu().numpy())
+            hac_seconds=time.perf_counter()-start
+        result=_finish_plic(ll,J,phi.cpu().numpy(),self.B,self.N,ridge,bandwidth,compute_politis=compute_politis,covariances=covariances)
+        result['plic_hac_seconds']+=hac_seconds
+        result["plic_pair_seconds"]=pair_seconds
+        return result
 
     def _group_ops(self,groups,weights):
         ids,idx,w=_groups(self.k,groups,weights)
@@ -298,6 +337,73 @@ class TorchDesign:
             f,g=self.smooth(x,l2); r=residual(x,g); khistory[-1]=r
         return OptimizeResult(x=x.cpu().numpy(),fun=float(f+pen(x)),jac=g.cpu().numpy(),nit=nit,success=r<=tol,kkt_residual=r,message='KKT tolerance reached' if r<=tol else 'KKT tolerance not reached',active_groups=ids[(norms(x)>0).cpu().numpy()],objective_history=np.array(history),kkt_history=np.array(khistory))
 
+    @torch.no_grad()
+    def fit_refit(self, *, l2, x0, max_iter=2000, tol=1e-7,
+                  record_history=False, progress=None):
+        """Full-pair ridge refit, with a fixed curvature preconditioner.
+
+        The Cholesky transform changes coordinates, not the objective or
+        ridge. Certify convergence in original coordinates, not scaled ones.
+        For large operators without a suitable cache use warm-start L-BFGS.
+        """
+        from scipy.linalg import cholesky, solve_triangular
+        x0=np.asarray(x0,dtype=float).copy()
+        if x0.shape!=(self.k,) or not np.isfinite(x0).all():
+            raise ValueError('Invalid refit initial vector')
+        if not np.isfinite([l2,tol]).all() or l2<0 or tol<=0 or max_iter<1:
+            raise ValueError('Invalid refit settings')
+        # Bound the dense preconditioner cost; no extra full design copy.
+        cached=self._dense is not None or getattr(getattr(self,'parent',None),'_dense',None) is not None
+        L=None
+        if self.k<=4096 and (cached or self.B*self.k*self.k<=100_000_000):
+            try:
+                t=self.tensor(x0); H=t.new_zeros((self.k,self.k))
+                for _,_,D in self.chunks():
+                    z=D@t
+                    H+=D.T@((torch.sigmoid(z)*torch.sigmoid(-z))[:,None]*D)
+                H=H.cpu().numpy()/self.B
+                H=(H+H.T)*.5
+                # Numerical floor is only in the preconditioner.
+                H.flat[::self.k+1]+=l2+max(1e-12,1e-10*float(np.max(np.diag(H))))
+                L=cholesky(H,lower=True,check_finite=True)
+            except (np.linalg.LinAlgError,torch.OutOfMemoryError,MemoryError,ValueError):
+                L=None
+        method='curvature-lbfgs' if L is not None else 'warm-lbfgs'
+        if self.progress: print(f'[{self.device}] refit solver={method}',flush=True)
+        def original(u):
+            return x0+solve_triangular(L,u,lower=True,trans='T',check_finite=False) if L is not None else x0+u
+        def evaluate(u):
+            v=original(u); f,g=self.smooth(v,l2); g=g.cpu().numpy()
+            r=float(np.max(np.abs(g)))
+            last[:]=[u.copy(),v,float(f),g,r]
+            return float(f),solve_triangular(L,g,lower=True,check_finite=False) if L is not None else g
+        last=[None]*5; history=[]; khistory=[]; nit=0; stamp=time.monotonic()
+        class Converged(Exception): pass
+        def callback(u):
+            nonlocal nit,stamp
+            nit+=1
+            if last[0] is None or not np.array_equal(last[0],u): evaluate(u)
+            if record_history: history.append(last[2]); khistory.append(last[4])
+            if progress and time.monotonic()-stamp>=5:
+                progress(nit,last[2],last[4]); stamp=time.monotonic()
+            if last[4]<=tol: raise Converged
+        u=np.zeros(self.k); evaluate(u)
+        initial_kkt=last[4]
+        if record_history: history.append(last[2]); khistory.append(last[4])
+        message='Initial iterate satisfies KKT'
+        if initial_kkt>tol:
+            try:
+                bound=max(1.,float(np.max(np.sum(np.abs(L),axis=1)))) if L is not None else 1.
+                res=minimize(evaluate,u,jac=True,method='L-BFGS-B',callback=callback,
+                    options={'gtol':tol/bound,'ftol':0.,'maxiter':max_iter,'maxcor':30})
+                evaluate(res.x); message=str(res.message)
+            except Converged:
+                message='Original-coordinate KKT tolerance reached'
+        _,v,f,g,r=last
+        return OptimizeResult(x=v,fun=f,jac=g,nit=nit,success=bool(r<=tol),
+            kkt_residual=r,message=message,refit_solver=method,initial_kkt=initial_kkt,
+            objective_history=np.asarray(history),kkt_history=np.asarray(khistory))
+
     def restrict(self, columns):
         """Return a full-pair operator on selected coefficient columns only."""
         return RestrictedTorchDesign(self, columns)
@@ -343,6 +449,17 @@ class RestrictedTorchDesign(TorchDesign):
                 self.blocks.append((int(l)+1, *[torch.as_tensor(v, dtype=torch.long, device=self.device)
                     for v in (loc,target[loc],source[loc],a[loc],b[loc])]))
 
+    @torch.no_grad()
+    def smooth(self,theta,l2=0.,gradient=True):
+        # For dense supports avoid gathering a near-full matrix every iteration.
+        if (self._dense is None and self.parent._dense is not None
+                and self.parent._dense.device==self.device and self.k>=self.parent.k*.5):
+            t=self.tensor(theta); full=t.new_zeros(self.parent.k)
+            full[self.indices]=t
+            f,g=self.parent.smooth(full,l2,gradient)
+            return f,g[self.indices] if gradient else None
+        return super().smooth(theta,l2,gradient)
+
     def pairs(self):
         yield from self.parent.pairs()
 
@@ -366,7 +483,7 @@ class RestrictedTorchDesign(TorchDesign):
             if not self.parent.special:
                 yield i,j,self.parent._features(i,j).index_select(1,self.indices)
                 continue
-            u=self.parent.u; a=i+self.d; b=j+self.d
+            u=self.parent.u; source_u=self.parent.u_source; a=i+self.d; b=j+self.d
             def swap(t): return torch.where(t==a,b,torch.where(t==b,a,t))
             out=u.new_zeros((len(i),self.k))
             for lag,loc,target,source,c1,c2 in self.blocks:
@@ -375,8 +492,8 @@ class RestrictedTorchDesign(TorchDesign):
                 for q,t in enumerate(times):
                     valid=torch.ones_like(t,dtype=torch.bool)
                     for old in times[:q]: valid &= t!=old
-                    v=u[t[:,None],target,c1]*u[(t-lag)[:,None],source,c2]
-                    w=u[swap(t)[:,None],target,c1]*u[swap(t-lag)[:,None],source,c2]
+                    v=u[t[:,None],target,c1]*source_u[(t-lag)[:,None],source,c2]
+                    w=u[swap(t)[:,None],target,c1]*source_u[swap(t-lag)[:,None],source,c2]
                     block+=(v-w)*valid[:,None]
                 out[:,loc]=block
             yield i,j,out

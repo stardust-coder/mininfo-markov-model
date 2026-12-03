@@ -1,18 +1,12 @@
-# Minimum Information Markov Model
-
-If you use, please consider citing:
-- [preprint for phase-amplitude coupling (not yet)]()
-- [preprint for phase-coupling (not yet)]()
-- [Sukeda and Sei, JMVA, 2027](https://www.sciencedirect.com/science/article/pii/S0047259X26000977)
-
+# MIMM v1.0：実験の実行方法
 
 ## 1. 準備
 
-ZIPを展開し、Python 3.10以上の環境で実行します。
+ZIPを展開し、Python 3.9以上の環境で実行します。
 
 ```bash
 cd mimm_package
-pip install -e '.[torch,figures]'
+pip install -e '.[torch,figures,graph]'
 ```
 
 GPUを使う場合は環境に対応するCUDA版PyTorchをインストールしてください。
@@ -21,7 +15,46 @@ GPUを使う場合は環境に対応するCUDA版PyTorchをインストールし
 python -c 'import torch; print(torch.cuda.is_available(), torch.cuda.device_count())'
 ```
 
-以下はすべて `mimm_package` から実行します。既定ではGPU 4台（`cuda:0,cuda:1,cuda:2,cuda:3`）を使用し、Sparse推定は `hybrid` 方式で実行します。GPUが4台利用可能であることを確認してください。GPU 1台なら `DEVICES=cuda:0 PARALLEL_MODE=sequential`、CPUなら `DEVICES=cpu PARALLEL_MODE=sequential` を指定してください。計算中はλ探索などの進捗が表示されます。別の端末で `nvidia-smi` を実行するとGPUの使用状況を確認できます。
+以下はすべて `mimm_package` から実行します。既定ではGPU 4台（`cuda:0,cuda:1,cuda:2,cuda:3`）を使用し、Sparse推定は `block-warm` 方式で実行します。GPUが4台利用可能であることを確認してください。GPU 1台なら `DEVICES=cuda:0 PARALLEL_MODE=sequential`、CPUなら `DEVICES=cpu PARALLEL_MODE=sequential` を指定してください。計算中はλ探索などの進捗が表示されます。別の端末で `nvidia-smi` を実行するとGPUの使用状況を確認できます。
+
+## 基本ワークフロー
+
+```bash
+python examples/phase_chain/make_phase_chain.py
+FEATURES=phase-difference OUTPUT=results/chain bash scripts/run_sparse.sh
+bash scripts/run_graph.sh results/chain
+```
+
+データ生成は `data.npy`、`data_info.json`、人工データでは `true_graph.npy` を作成します。生成ファイルは上書きされるので、必要なら `--output other.npy` を指定してください。推定時は入力のハッシュが一致するメタデータと真のグラフを結果フォルダに保存します。`run_sparse.sh` の入力省略時は `data.npy`、出力省略時は `results/sparse` です。明示的な入力ファイル指定も従来どおり可能です。
+
+蔵本モデル（既定値は5ノード、K=3、T=150、dt=0.01、stride=10）：
+
+```bash
+python examples/kuramoto/make_kuramoto.py
+FEATURES=phase-difference OUTPUT=results/kuramoto bash scripts/run_sparse.sh
+bash scripts/run_graph.sh results/kuramoto --include-refit
+```
+
+グラフ解析は推定を再実行せず、`best_model.npz` を読み込みます。旧人工データ実験の `fit/` も自動認識します。出力は `graph/` に保存されます（再実行時は `--output` で空の別フォルダを指定）。binary、LASSO重み、オプションのrefit重みについて、有向次数・強度・相互性・クラスタリング・効率・中心性・連結成分・Louvainコミュニティを計算し、CSV、GraphML、PNGを出力します。行はtarget、列はsourceです。経路距離は重みの逆数、到達不能な対の効率は0です。対角成分はネットワーク指標から除外し `diagonal.csv` と元の行列に保存します。PACのグラフはチャネル単位への射影であり、経路を生理学的な伝達経路と解釈しません。重み付き指標の比較には同じ特徴量スケールが必要です。
+
+### 実データの作成例（任意）
+
+```bash
+pip install -e '.[neural]'
+python examples/human_eeg/make_eeg.py --data-dir ../data/Sedation-RestingState --patient 2 --state 000 --trial 0 --dim 5
+FEATURES=phase-amplitude HAC=nw OUTPUT=results/eeg bash scripts/run_sparse.sh
+bash scripts/run_graph.sh results/eeg
+```
+
+EEGはSlow–Alpha（0.5–1.5 / 8–15 Hz）、片側2秒除外を暫定値とします。trialは連結しません。実際のデータファイルによる検証は未実施です。状態IDはファイル識別子であり、実験条件はdatainfo.matで別途確認してください。
+
+```bash
+python examples/marmoset_ecog/make_ecog.py --data-dir ../data/riken-auditory-ECoG --animal Ji --session 1 --channels 1 2 3 4 5 --start 2000 --stop 6000
+FEATURES=phase-amplitude HAC=nw OUTPUT=results/ecog bash scripts/run_sparse.sh
+bash scripts/run_graph.sh results/ecog
+```
+
+ECoGはJi/Orの連続記録を対象に、Theta–High Gamma（4–8 / 80–160 Hz）を例示します。刺激の非定常性、リファレンス、アーチファクト、端点除外は別途確認してください。自動CMRやイベント解析はこのCLIにはありません。両例とも振幅正規化は既定で行わず、`--normalization mean` で選択できます。仮説検定はデータセットごとの実験計画に応じて別スクリプトに実装します。
 
 ## 2. 5次元の人工データ
 
@@ -82,6 +115,34 @@ FEATURES=var ORDER=1 DEVICES=cuda:0,cuda:1,cuda:2,cuda:3 bash scripts/run_sparse
 FEATURES=phase-difference ORDER=1 OUTPUT=results/phase DEVICES=cuda:0,cuda:1,cuda:2,cuda:3 bash scripts/run_sparse.sh data.npy
 ```
 
+位相差を整数倍したモデル（例：$2\phi_{t,i}-3\phi_{t-\ell,j}$、全ラグ1〜3）：
+
+```bash
+FEATURES=phase-difference ORDER=3 TARGET_MULTIPLIER=2 SOURCE_MULTIPLIER=3 OUTPUT=results/phase_23 DEVICES=cuda:0,cuda:1,cuda:2,cuda:3 bash scripts/run_sparse.sh data.npy
+```
+
+`FEATURES=torus` でも同じ整数倍を指定できます（cos/sinの積4成分）。両倍率の既定値は1です。
+
+PAC型：`phase` と `amplitude` は同じ `(n,p)` 形状で、位相はラジアン、振幅は非負とします。
+
+```python
+np.save('pac.npy', np.concatenate([phase, amplitude], axis=1))
+```
+
+通常のPAC（振幅×過去位相のcos/sin、例：3倍位相、全ラグ1〜3）：
+
+```bash
+FEATURES=phase-amplitude ORDER=3 SOURCE_MULTIPLIER=3 HAC=nw OUTPUT=results/pac_3 DEVICES=cuda:0,cuda:1,cuda:2,cuda:3 bash scripts/run_sparse.sh pac.npy
+```
+
+位相差で振幅を変調する拡張PAC（通常のPACとは異なる特徴関数）：
+
+```bash
+FEATURES=phase-amplitude ORDER=3 PAC_PHASE_DIFFERENCE=1 TARGET_MULTIPLIER=2 SOURCE_MULTIPLIER=3 HAC=nw OUTPUT=results/pac_diff23 DEVICES=cuda:0,cuda:1,cuda:2,cuda:3 bash scripts/run_sparse.sh pac.npy
+```
+
+`ORDER=d` はラグ1〜dをすべて含みます（単一のラグdのみではありません）。Python APIでは `functools.partial(phase_amplitude_features, source_multiplier=3)` のように指定し、モデルの `order` とグループの `order` を合わせてください。拡張PACでは `phase_difference=True` を指定します。出力係数の形状と辺単位のグループ化は従来と同じです。倍率は正整数で、設定は `config.json` と `best_model.npz` に保存されます。
+
 独自の関数：`experiments/custom_features.py` の `h(w)` を編集します。`w[0]` は現在、`w[1]` は1時点前です。出力は `(lag, target, source, component)` 順に平坦化してください。例は1辺・1ラグあたり2成分です。
 
 ```bash
@@ -89,17 +150,6 @@ DEVICES=cuda:0,cuda:1,cuda:2,cuda:3 FEATURES=custom ORDER=1 OUTPUT=results/custo
 ```
 
 別のモジュールを使う場合は `--custom-h モジュール名:関数名` を指定します。独自関数の特徴量生成はCPUで行います。グループは同一有向辺の全ラグ・全成分をまとめます。上記の辺ごとの配置に当てはまらない関数・グループ構造はPython APIの `select_plic_parallel(X, h, order, groups=labels)` を利用してください（`labels` は特徴量ごとの整数グループID）。
-
-## 4-2. PAC Analysis
-
-```bash
-HAC=nw FEATURES=phase-amplitude ORDER=1 \
-DEVICES=cuda:0,cuda:1,cuda:2,cuda:3 \
-SAVE_LEVEL=full \
-OUTPUT=results/pac \
-bash scripts/run_sparse.sh pac_eeg/phase_amplitude.npy
-```
-
 
 ## 5. PLICのバイアス補正をMonte Carloで検証
 
@@ -111,7 +161,7 @@ bash scripts/run_sparse.sh pac_eeg/phase_amplitude.npy
 DEVICES=cuda:0,cuda:1,cuda:2,cuda:3 \
 SAMPLE_SIZES="100 250 500 1000 2000 4000" \
 OUTER=1000 INNER=500 INNER_MODE=shared \
-OUTPUT=results/plic_asymptotic_R1000_M500 \
+OUTPUT=results/plic_asymptotic \
 bash scripts/run_plic_asymptotic.sh
 ```
 
@@ -145,12 +195,41 @@ DEVICES=cuda:0,cuda:1,cuda:2,cuda:3 N_STEPS=1000 OUTER=1000 INNER=500 INNER_MODE
 
 ## 6. 共通設定と出力
 
-Sparse推定では `N_ALPHAS=200`、`ALPHA_MIN_RATIO=1e-8`、`REFINE_ROUNDS=2` が既定です。必要なら点数を増やせます。`REFINE_ROUNDS=0` で固定グリッドになります。辺数による候補の追加は行いません。探索結果の辺数範囲・端点・KKT残差の診断は `summary.json` と `path.csv` に保存します。最小のλでもPLICが最小なら、`ALPHA_MIN_RATIO=1e-9` などに変更して別の出力先で再実行してください。
+Sparse推定の既定は固定対数グリッド `N_ALPHAS=81`、`ALPHA_MIN_RATIO=1e-8`、`REFINE_ROUNDS=0` です。最大λからその1億分の1まで、1桁当たり10区間で探索します。適応的な追加探索は `REFINE_ROUNDS=2` などで明示的に有効化できます（各round最大 `REFINE_MAX_INTERVALS=8` 区間、各 `REFINE_POINTS=4` 点）。辺数を指定して候補を生成しません。有限グリッドなので連続的なλ全域の最小値は保証しません。
+
+| 設定 | 既定値（シェルスクリプト） |
+|---|---|
+| `DEVICES` | `cuda:0,cuda:1,cuda:2,cuda:3` |
+| `PARALLEL_MODE` | `block-warm` |
+| `DESIGN_MODE` | `cached` |
+| `CHUNK_SIZE` | `8192` |
+| `N_ALPHAS` | `81` |
+| `ALPHA_MIN_RATIO` | `1e-8` |
+| `REFINE_ROUNDS` | `0` |
+| `PATH_SOLVER` | `prox-newton` |
+| `TOL`（`--tol`） | `1e-6` |
+| `RELATIVE_TOL` | `1e-3` |
+| `HAC` | `nw` |
+| `SAVE_LEVEL` | `full` |
+| `CHECKPOINT_EVERY` | `1` |
+
+ridge（Group Lasso・refitともに `1e-5`）、refit許容誤差（`1e-7`）、最大反復数（Group Lasso 5000、refit 2000）、float64は従来どおりです。特徴関数、次数、整数倍率は実験に応じて指定します。
+
+位相差モデルの実行例：
+
+```bash
+FEATURES=phase-difference ORDER=2 TARGET_MULTIPLIER=1 SOURCE_MULTIPLIER=1 \
+OUTPUT=results/phase_m1_n1_d2 bash scripts/run_sparse.sh
+```
+
+直接 `python -m experiments.sparse_plic` を使う場合も探索・最適化・キャッシュ・保存設定は同じですが、デバイスはCPU、図とログの保存は明示指定が既定です。Python API `select_plic_parallel` は同じ固定グリッド・KKT設定を使用し、メモリに応じた自動キャッシュ・チャンク選択を維持します。低レベルの `select_plic` は同じグリッド・絶対許容誤差ですが、従来のsolverと絶対KKT基準を維持します。
+
+Group Lassoは既定で `PATH_SOLVER=prox-newton`（Working Set付き近接NewtonとFISTA fallback）を使用します。`RELATIVE_TOL=1e-3` では正のλに対して `min(TOL, RELATIVE_TOL * λ)` で全groupのKKT残差を検証します。未収束は候補から除外されます。比較用の従来方式は `PATH_SOLVER=fista RELATIVE_TOL=0` です。`path.csv` の `path_tolerance`、`path_kkt`、`path_solver`、`path_newton_iterations`、`path_inner_iterations` を確認してください。反復数には近接Newtonの内側の二次問題反復は含まれません。既定値が変わったため、旧版の実験を再開せず、新規出力先を使用してください。新しい出力先を使用してください。
 
 GPU 2台に変更する場合の例：
 
 ```bash
-DEVICES=cuda:0,cuda:1 PARALLEL_MODE=hybrid bash scripts/run_phase_chain.sh
+DEVICES=cuda:0,cuda:1 PARALLEL_MODE=block-warm bash scripts/run_phase_chain.sh
 ```
 
 Monte Carloを複数GPUで実行する場合も `DEVICES=cuda:0,cuda:1` を指定します。
@@ -159,13 +238,13 @@ Monte Carloを複数GPUで実行する場合も `DEVICES=cuda:0,cuda:1` を指�
 
 出力先は `OUTPUT=results/任意の名前` で指定します（相対パスはパッケージ直下基準）。同じ設定・出力先でチェックポイントから再開する場合は元のコマンドの末尾に `--resume` を追加してください。新規実行では空の出力先を使ってください。標本サイズ別実験を途中で中断した場合、未開始の標本サイズには `--resume` を指定せず、開始済みの標本サイズだけを元の設定で再開してください。
 
-- Sparse推定：`best_model.npz`（隣接行列・係数）、`path.csv`（λ・PLIC・辺数）、`figures/plic_path.png`、`figures/network.png`。人工データではこれらは `fit/` 内にあり、`recovery.json` も出力されます。
+- Sparse推定：`best_model.npz`（隣接行列・係数）、`path.csv`（λ・PLIC・辺数）、`figures/plic_path.png`、`figures/network.png`。人工データで `true_graph.npy` がある場合は `figures/true_adjacency.png` も保存します。人工データではこれらは `fit/` 内にあり、`recovery.json` も出力されます。
 - Monte Carlo：`comparison.csv`（MC・NW・Politis・IID・Control variate等）、`summary.json`、各Caseのreplicate CSV。既定で中間統計量も保存します。標本サイズ別実験は常に `full` で保存します。
-- `SAVE_LEVEL=full` で中間統計量を保存（Sparse推定の既定は `standard`）。VRAM不足の場合は `CHUNK_SIZE`（MCは `ROW_CHUNK` と `THETA_BATCH`）を小さくしてください。
+- Sparse推定は既定で `SAVE_LEVEL=full`（中間統計量を保存）。容量を抑えるには `SAVE_LEVEL=standard` を指定します。VRAM不足の場合は `CHUNK_SIZE`（MCは `ROW_CHUNK` と `THETA_BATCH`）を小さくしてください。
 
-特徴量の保存方式とチャンクサイズは自動選択（`DESIGN_MODE=auto`）です。必要なら `DESIGN_MODE=cached`（計算デバイスに保持）、`DESIGN_MODE=cpu-cache`（CPUに保持）、`DESIGN_MODE=matrix-free`（逐次生成）で変更できます。λの進捗は実行中に表示されます。旧版のチェックポイントではなく、新しい `OUTPUT` を指定して実行してください。
+既定の `DESIGN_MODE=cached` は全交換差分行列を各計算デバイスに保持するため、大規模データや少容量GPUではメモリ不足になることがあります。必要なら `DESIGN_MODE=auto`（自動選択）、`DESIGN_MODE=cpu-cache`、`DESIGN_MODE=matrix-free`、または小さい `CHUNK_SIZE` を指定してください。チャンクを小さくしても全行列の保存容量自体は減りません。例えばCPUでは `DEVICES=cpu DESIGN_MODE=auto CHUNK_SIZE=512` を指定できます。λの進捗は実行中に表示されます。
 
-`plic_path.png` は3×3の9パネル（PLIC全体・空グラフ除外・正則化パス・辺数・構成項）です。既存の `standard` / `full` 保存結果から図だけを更新する場合：
+`plic_path.png` は3×3の9パネル（PLIC全体・空グラフ除外・正則化パス・辺数・構成項）です。`PLIC vs model size` と `PLIC vs cross-channel edges` では、見やすさのため empty model（#edges = 0）の点を除外しています。既存の `standard` / `full` 保存結果から図だけを更新する場合：
 
 ```bash
 python -m experiments.replot_sparse results/kuramoto_stride10/fit
@@ -179,10 +258,9 @@ Sparse推定の既定は従来のNewey–West（`HAC=nw`）です。今回のバ
 HAC=politis FEATURES=phase-difference ORDER=1 DEVICES=cuda:0,cuda:1,cuda:2,cuda:3 OUTPUT=results/sparse_politis bash scripts/run_sparse.sh data.npy
 ```
 
-`run_phase_chain.sh`、`run_kuramoto.sh` でも `HAC=politis` を指定できます。Python APIでは `select_plic_parallel(..., hac="politis")` または `select_plic(..., hac="politis")`。両方法のPLICを保存し、指定した方法で最適λを選択します。`--bandwidth` はNWだけに作用します。
+`run_phase_chain.sh`、`run_kuramoto.sh` でも `HAC=politis` を指定できます。Python APIでは `select_plic_parallel(..., hac="politis")` または `select_plic(..., hac="politis")`。HAC=nw（既定）ではNWとIIDのみ計算し、Politisは省略します。HAC=politisでは従来どおり3方法を計算します。`--bandwidth` はNWだけに作用します。
 
-新規MC実験ではNWとPolitisを自動的に比較するため、HACの指定や再計算は不要です。
-保存済みfull結果から再推定・GPU不要で比較する場合：
+新規MC実験ではNWとPolitisを自動的に比較するため、HACの指定や再計算は不要です。v0.6.9などの保存済みfull結果から再推定・GPU不要で比較する場合：
 
 ```bash
 bash scripts/run_politis_comparison.sh results/mc_outer1000
@@ -200,3 +278,19 @@ bash scripts/run_hac_comparison.sh results/mc_outer1000
 ```
 
 `BANDWIDTHS=2,4,6,10,20,50`、`KERNELS=bartlett,parzen,qs,flat-top,truncated` で変更できます。出力は入力先の `hac_comparison/`（CSVと結合PNG）。Flat-topとTruncatedはPSD補正前後を比較します。QSは全ラグを使用し、q=0は全カーネル共通の中心化ラグ0です。
+
+## 9. 仮説検定（任意・Human EEGの例）
+
+被験者単位で集約したCSV（`subject,condition,density`、各被験者・各条件1行）を用意した場合のみ、反復測定ANOVAの例を実行できます。
+
+```bash
+python examples/human_eeg/run_statistics.py results/subject_metrics.csv --metric density --output results/density_anova.json
+```
+
+完全な対応デザインを要求します。球面性・残差の仮定を確認し、多重比較補正や事後検定は実験計画に応じて別途行ってください。epochを独立な被験者として扱わないでください。
+
+### 数値計算と診断
+
+Group Lassoは近接Newton法とFISTA fallback、refitは初期Hessianによる固定座標変換付きL-BFGS（利用できない場合はwarm-start L-BFGS）を使用します。`path.csv` に最適化、全ペア集計、NW/IID共分散、線形方程式、統計量保存の時間を記録します。`timing.json` の `_worker_sum` は各workerの処理時間の合計です。NWのみの場合、PolitisのCSV列・共分散行列は省略され、`path.npz` の `plic_politis` は NaN になります。
+
+小さいλ・悪条件なモデルで未収束となる場合があります。未収束候補は採用されません。`path.csv` の `status`、`path_kkt`、`path_tolerance`、`refit_kkt` を確認してください。v1.0は既定設定の変更であり、v0.7.5の最適化アルゴリズム自体は変更していません。
