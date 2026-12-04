@@ -8,6 +8,7 @@ run.sh
 !/data/.gitkeep
 *.npy
 data_info.json
+data/
 
 # Python cache
 __pycache__/

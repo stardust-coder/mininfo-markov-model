@@ -34,7 +34,11 @@ def main():
         if not np.allclose([float(r['alpha']) for r in rows],path['alphas'],rtol=1e-12,atol=0):
             parser.error('path.csv and path.npz lambda mismatch')
         result = SimpleNamespace(alphas=path['alphas'],alpha_max=float(path['alpha_max']),theta_path=path['theta_path'],records=rows,best_index=int(summary['best_index']),criterion=config.get('criterion','plic_nw'))
-        figures_sparse(out,result,best['weights'],best['weights_refit'],best['adjacency'],config['features'])
+        from .network_support import lag_support
+        mode=config.get('group_mode','edge')
+        theta,refit=best['theta'],best['theta_refit']
+        support=lag_support(rows[result.best_index]['active_groups'],theta.shape[1],theta.shape[0],mode)
+        figures_sparse(out,result,best['weights'],best['weights_refit'],best['adjacency'],config['features'],group_mode=mode,lag_weights=(np.linalg.norm(theta,axis=-1),np.linalg.norm(refit,axis=-1)),lag_adjacency=support)
     print(f'Figures regenerated: {out / "figures"}')
 
 

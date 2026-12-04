@@ -60,7 +60,7 @@ def _path(D, jobs, groups, weights, settings, warm, checkpoint_dir=None, full=Fa
             row['_history']=(fit.objective_history,fit.kkt_history); del fit
         if cp is not None: checkpoint(cp,(fingerprint,(row,theta,key)))
         out.append((row,theta,key))
-        if verbose: print(f"[{D.device}] lambda {position}/{len(jobs)} done: edges={len(row['active_groups'])}, iterations={row.get('path_iterations')}, solver={row.get('path_solver')}, KKT={row.get('path_kkt',float('nan')):.3g}/{row.get('path_tolerance',float('nan')):.3g}, status={row['status']}, {row['path_seconds']:.1f}s",flush=True)
+        if verbose: print(f"[{D.device}] lambda {position}/{len(jobs)} done: groups={len(row['active_groups'])}, iterations={row.get('path_iterations')}, solver={row.get('path_solver')}, KKT={row.get('path_kkt',float('nan')):.3g}/{row.get('path_tolerance',float('nan')):.3g}, status={row['status']}, {row['path_seconds']:.1f}s",flush=True)
     return out
 
 def _path_worker(*args): return _path(_WORK,*args)
@@ -207,7 +207,7 @@ def select_plic_parallel(x,h,order,groups=None,weights=None,*,devices=('cpu',),m
             if pools: cache.update(dynamic(_refit_worker,tasks))
             else:
                 for i,(key,args) in enumerate(tasks,1):
-                    if verbose: print(f"[refit] {i}/{len(tasks)} start: edges={len(key)}",flush=True)
+                    if verbose: print(f"[refit] {i}/{len(tasks)} start: groups={len(key)}",flush=True)
                     cache[key]=_refit(D,*args)
                     if verbose: print(f"[refit] {i}/{len(tasks)} done: {criterion}={cache[key][1].get(criterion,float('nan')):.8g}",flush=True)
             refit_seconds+=time.perf_counter()-t0
@@ -216,7 +216,7 @@ def select_plic_parallel(x,h,order,groups=None,weights=None,*,devices=('cpu',),m
                 valid_round=[(row,cache[key][1]) for row,_,key in entries if key is not None and cache[key][1]['status']=='ok']
                 if valid_round:
                     br,bi=min(valid_round,key=lambda e:e[1][criterion])
-                    print(f"[round {round_id}] best alpha={br['alpha']:.8g}, {criterion}={bi[criterion]:.8g}, edges={len(br['active_groups'])}, valid={len(valid_round)}/{len(entries)}",flush=True)
+                    print(f"[round {round_id}] best alpha={br['alpha']:.8g}, {criterion}={bi[criterion]:.8g}, groups={len(br['active_groups'])}, valid={len(valid_round)}/{len(entries)}",flush=True)
                 else: print(f"[round {round_id}] no valid PLIC",flush=True)
             if round_id==refine_rounds: break
             ordered=sorted(entries,key=lambda e:-e[0]['alpha'])

@@ -78,7 +78,7 @@ def main():
         with (out/'fit'/'path.csv').open() as f:
             for row in csv.DictReader(f):
                 if row['status']!='ok': continue
-                pred=np.zeros(K.size,dtype=bool); pred[json.loads(row['active_groups'])]=True
+                pred=np.zeros(K.size,dtype=bool); pred[np.asarray(json.loads(row['active_groups']),dtype=int)%K.size]=True
                 rows.append(dict(index=row['index'],alpha=row['alpha'],plic=row['plic_nw'],**evaluate(K,pred.reshape(K.shape))))
         if rows:
             with (out/'recovery_path.csv').open('w',newline='') as f:

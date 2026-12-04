@@ -8,37 +8,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from examples.common import save_data
 from examples.neural_data import (
-    load_human_eeg, human_channel_indices, extract_pac, hilbert_feature,
+    load_human_eeg, human_channel_indices, extract_pac, extract_phase,
 )
-
-
-def extract_phase(dataset, band, channels, trial, edge_seconds):
-    """Filter the intact epoch, then crop; return (time, channel) and metadata."""
-    fs = dataset.samplerate
-    names = [dataset.channel_names[i] for i in channels]
-    bad = set(dataset.metadata.get('bad_channels', [])) & set(names)
-    if bad:
-        raise ValueError(f'Selected bad channels: {sorted(bad)}')
-    x = np.asarray(dataset.data[trial, channels, :], dtype=np.float64)
-    if not np.isfinite(x).all():
-        raise ValueError('Expected finite data; clean artifacts/gaps first')
-    if np.any(np.ptp(x, axis=-1) == 0):
-        raise ValueError('Constant channel/trial')
-    margin = int(np.ceil(edge_seconds * fs))
-    stop = dataset.n_times - margin
-    if stop <= margin:
-        raise ValueError('Recording too short for requested edge exclusion')
-    phase = hilbert_feature(x, band, 'phase', samplerate=fs, filter_order=4)
-    meta = dict(
-        dataset=dataset.name, source_metadata=dataset.metadata,
-        channel_names=names, trials=[trial], samplerate=fs,
-        phase_band=list(band),
-        filter='Butterworth SOS forward-backward + FFT Hilbert',
-        filter_order=4, edge_samples=margin, edge_seconds_actual=margin/fs,
-        phase_unit='radian', layout='phase only', normalization='none',
-        window_samples=[margin, stop],
-    )
-    return phase[:, margin:stop].T, meta
 
 
 def main():
@@ -53,9 +24,17 @@ def main():
     p.add_argument('--phase-band', type=float, nargs=2, default=(.5, 1.5))
     p.add_argument('--amplitude-band', type=float, nargs=2, default=(8, 15))
     p.add_argument('--edge-seconds', type=float, default=2)
-    p.add_argument('--normalization', choices=['none', 'mean'], default='none')
+    p.add_argument('--normalization', choices=['none', 'mean', 'fixed'], default='none')
+    p.add_argument('--amplitude-scale', type=float, default=None,
+                   help='Positive common amplitude divisor for fixed normalization')
     p.add_argument('--output', type=Path, default=Path('data.npy'))
     a = p.parse_args()
+
+    if a.normalization == 'fixed':
+        if a.amplitude_scale is None or not np.isfinite(a.amplitude_scale) or a.amplitude_scale <= 0:
+            p.error('--normalization fixed requires a finite positive --amplitude-scale')
+    elif a.amplitude_scale is not None:
+        p.error('--amplitude-scale requires --normalization fixed')
 
     bands = [a.phase_band]
     if a.mode == 'phase-amplitude':
@@ -82,10 +61,12 @@ def main():
         if a.mode == 'phase-amplitude':
             r = extract_pac(d, a.phase_band, a.amplitude_band, channels=channels,
                             trials=[a.trial], edge_seconds=a.edge_seconds,
-                            normalization=a.normalization)
+                            normalization=a.normalization, amplitude_scale=a.amplitude_scale)
             x, meta = r.matrix(), r.metadata
         else:
-            x, meta = extract_phase(d, a.phase_band, channels, a.trial, a.edge_seconds)
+            phase, meta = extract_phase(d, a.phase_band, channels=channels,
+                                        trials=[a.trial], edge_seconds=a.edge_seconds)
+            x = phase[0]
         save_data(x, {**meta, 'features': a.mode, 'patient': a.patient,
                       'state_id': a.state}, output=a.output)
     except ValueError as exc:

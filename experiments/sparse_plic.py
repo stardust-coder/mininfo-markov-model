@@ -32,6 +32,7 @@ def main():
     p.add_argument('--n-alphas',type=int,default=81)
     p.add_argument('--alpha-min-ratio',type=float,default=1e-8)
     p.add_argument('--alphas',type=Path,help='Optional descending .npy grid on mean-loss scale')
+    p.add_argument('--group-mode',choices=['edge','edge-lag'],default='edge',help='Group all lags per directed pair, or select each pair/lag separately')
     p.add_argument('--weights',choices=['unit','sqrt-size'],default='unit')
     p.add_argument('--l2',type=float,default=1e-5)
     p.add_argument('--refit-ridge',type=float,default=1e-5)
@@ -45,7 +46,8 @@ def main():
     p.add_argument('--refit-max-iter',type=int,default=2000)
     p.add_argument('--refit-tol',type=float,default=1e-7)
     p.add_argument('--cold-start',action='store_true')
-    from .reporting import add_options,prepare,sha256,figures_sparse,atomic,edge_counts
+    from .reporting import add_options,prepare,sha256,figures_sparse,atomic
+    from .network_support import lag_support,support_counts
     add_options(p)
     p.set_defaults(save_level="full", checkpoint_every=1)
     args=p.parse_args()
@@ -69,7 +71,7 @@ def main():
         module,name=args.custom_h.split(':',1)
         h=getattr(importlib.import_module(module),name)
         c=args.custom_components
-        def group_fn(p,order): return np.repeat(var_groups(p,order),c)
+        def group_fn(p,order,mode): return np.repeat(var_groups(p,order,mode),c)
         custom_source=inspect.getsourcefile(h)
         if n<d+1 or np.asarray(h(x[d::-1])).size!=d*dim*dim*c: p.error('custom h must return order * dim * dim * components features')
     else:
@@ -81,12 +83,12 @@ def main():
         h=partial(h,**options)
     devices=tuple(v.strip() for v in args.devices.split(',')) if args.devices else (args.device,)
     N=n-2*d; B=N*(N-1)//2
-    groups=group_fn(dim,d); weights=np.ones(dim*dim) if args.weights=='unit' else None
+    groups=group_fn(dim,d,args.group_mode); weights=np.ones(len(np.unique(groups))) if args.weights=='unit' else None
     args.output.mkdir(parents=True,exist_ok=True)
     # Do not mix stale best-model files with results from a new run.
 
     config={**vars(args),'data':str(args.data),'output':str(args.output),'alphas':str(args.alphas) if args.alphas else None,'n':n,'dim':dim,'input_dim':input_dim,'N':N,'B':B,'endpoint':'interior','loss_scale':'mean','support':'exact group zero','criterion':'plic_'+args.hac}
-    config.update(custom_h_sha256=sha256(custom_source) if custom_source else None,data_sha256=sha256(args.data),alphas_sha256=sha256(args.alphas) if args.alphas else None)
+    config.update(output_schema_version='1.1.0',custom_h_sha256=sha256(custom_source) if custom_source else None,data_sha256=sha256(args.data),alphas_sha256=sha256(args.alphas) if args.alphas else None)
     prepare(args,config)
     # Preserve matching input metadata and optional truth for downstream analysis.
     if not args.resume:
@@ -106,10 +108,13 @@ def main():
     result=select_plic_parallel(x,h,d,groups,weights,devices=devices,mode=args.parallel_mode,chunk_size=args.chunk_size,design_mode=args.design_mode,torch_threads=args.torch_threads,alphas=np.load(args.alphas,allow_pickle=False) if args.alphas else None,n_alphas=args.n_alphas,alpha_min_ratio=args.alpha_min_ratio,l2=args.l2,refit_ridge=args.refit_ridge,bandwidth=args.bandwidth,hac=args.hac,path_solver=args.path_solver,relative_tol=args.relative_tol,refine_max_intervals=args.refine_max_intervals,max_iter=args.max_iter,tol=args.tol,refit_max_iter=args.refit_max_iter,refit_tol=args.refit_tol,warm_start=not args.cold_start,progress=progress,refine_rounds=args.refine_rounds,refine_points=args.refine_points,refine_window=args.refine_window,checkpoint_dir=str(args.output/'checkpoints') if args.checkpoint_every else None,stats_dir=str(args.output/'plic_statistics') if args.save_level=='full' else None,event=lambda phase,i,n:print(f'{phase}: {i}/{n}',flush=True))
     (args.output/'timing.json').write_text(json.dumps(result.timing,indent=2))
     rows=result.records
-    total,offdiag=edge_counts(rows,dim)
+    total,offdiag,lag_total,lag_offdiag=support_counts(rows,dim,d,args.group_mode)
     for i,r in enumerate(rows):
         r["n_edges"]=int(total[i]) if np.isfinite(total[i]) else None
         r["n_cross_channel_edges"]=int(offdiag[i]) if np.isfinite(offdiag[i]) else None
+        r['n_lag_edges']=int(lag_total[i]) if np.isfinite(lag_total[i]) else None
+        r['n_cross_channel_lag_edges']=int(lag_offdiag[i]) if np.isfinite(lag_offdiag[i]) else None
+        r['n_active_groups']=len(r['active_groups']) if np.isfinite(total[i]) else None
     for r in rows:
         kkt=r.get('path_kkt')
         r['path_kkt_over_alpha']=float(kkt/r['alpha']) if kkt is not None and np.isfinite(kkt) and r['alpha']>0 else None
@@ -117,12 +122,14 @@ def main():
     with (args.output/'path.csv').open('w',newline='') as f:
         w=csv.DictWriter(f,fieldnames=fields); w.writeheader(); w.writerows({**r,'active_groups':json.dumps(r['active_groups'])} for r in rows)
     shape=(len(result.alphas),d,dim,dim,c)
-    np.savez_compressed(args.output/'path.npz',alphas=result.alphas,alpha_max=result.alpha_max,theta_path=result.theta_path.reshape(shape),refit_path=result.refit_path.reshape(shape),plic_nw=np.array([r.get('plic_nw',np.nan) for r in rows]),plic_politis=np.array([r.get('plic_politis',np.nan) for r in rows]),valid=np.array([r['status']=='ok' for r in rows]))
+    np.savez_compressed(args.output/'path.npz',alphas=result.alphas,alpha_max=result.alpha_max,group_mode=args.group_mode,n_edges=total,n_cross_channel_edges=offdiag,n_lag_edges=lag_total,n_cross_channel_lag_edges=lag_offdiag,theta_path=result.theta_path.reshape(shape),refit_path=result.refit_path.reshape(shape),plic_nw=np.array([r.get('plic_nw',np.nan) for r in rows]),plic_politis=np.array([r.get('plic_politis',np.nan) for r in rows]),valid=np.array([r['status']=='ok' for r in rows]))
     if result.best_index<0: raise SystemExit('No valid candidate; see path.csv')
     theta=result.theta.reshape(d,dim,dim,c); refit=result.theta_refit.reshape(theta.shape)
     W=np.sqrt(np.sum(theta**2,axis=(0,3))); Wr=np.sqrt(np.sum(refit**2,axis=(0,3)))
-    adj=np.zeros(dim*dim,dtype=np.uint8); adj[rows[result.best_index]['active_groups']]=1; adj=adj.reshape(dim,dim)
-    np.savez_compressed(args.output/'best_model.npz',theta=theta,theta_refit=refit,weights=W,weights_refit=Wr,adjacency=adj,alpha=result.best_alpha,plic=result.best_plic,criterion=result.criterion,target_multiplier=args.target_multiplier,source_multiplier=args.source_multiplier,pac_phase_difference=args.pac_phase_difference,order=d)
+    adj_lag=lag_support(rows[result.best_index]['active_groups'],dim,d,args.group_mode).astype(np.uint8)
+    adj=adj_lag.any(axis=0).astype(np.uint8)
+    W_lag=np.linalg.norm(theta,axis=-1); Wr_lag=np.linalg.norm(refit,axis=-1)
+    np.savez_compressed(args.output/'best_model.npz',theta=theta,theta_refit=refit,weights=W,weights_refit=Wr,adjacency=adj,adjacency_lag=adj_lag,weights_lag=W_lag,weights_refit_lag=Wr_lag,group_mode=args.group_mode,alpha=result.best_alpha,plic=result.best_plic,criterion=result.criterion,target_multiplier=args.target_multiplier,source_multiplier=args.source_multiplier,pac_phase_difference=args.pac_phase_difference,order=d)
     summary=dict(criterion=result.criterion,best_index=result.best_index,best_alpha=result.best_alpha,best_plic=result.best_plic,alpha_max=result.alpha_max,n_valid=sum(r['status']=='ok' for r in rows),n_candidates=len(rows),n_unique_valid_supports=len({tuple(r['active_groups']) for r in rows if r['status']=='ok'}),best=rows[result.best_index])
     summary['min_plic_at_lower_grid_boundary']=bool(rows[-1]['status']=='ok' and rows[-1][result.criterion]==result.best_plic)
     summary['min_plic_at_upper_grid_boundary']=bool(rows[0]['status']=='ok' and rows[0][result.criterion]==result.best_plic)
@@ -131,7 +138,10 @@ def main():
     valid=[r for r in rows if r['status']=='ok']
     summary['observed_edge_counts']=sorted({r['n_edges'] for r in valid})
     summary['observed_cross_channel_edge_counts']=sorted({r['n_cross_channel_edges'] for r in valid})
+    summary['group_mode']=args.group_mode
+    summary['observed_lag_edge_counts']=sorted({r['n_lag_edges'] for r in valid})
     summary['full_graph_evaluated']=dim*dim in summary['observed_edge_counts']
+    summary['full_lag_support_evaluated']=d*dim*dim in summary['observed_lag_edge_counts']
     summary['n_valid_kkt_ge_alpha']=sum(r['path_kkt_over_alpha'] is not None and r['path_kkt_over_alpha']>=1 for r in valid)
     if summary['min_plic_at_upper_grid_boundary']:
         print('Note: minimum PLIC also occurs at the largest evaluated lambda.',flush=True)
@@ -140,12 +150,28 @@ def main():
     if summary['n_valid_kkt_ge_alpha']:
         print('Note: some valid path fits have KKT residual >= lambda; small-lambda support precision may be limited (see path.csv).',flush=True)
     (args.output/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False))
+    best=summary['best']
+    edge_text=(f"group_mode={args.group_mode}\n"
+               f"n_active_groups={best['n_active_groups']}\n"
+               f"n_edges={best['n_edges']}\n"
+               f"n_cross_channel_edges={best['n_cross_channel_edges']}\n"
+               f"n_lag_edges={best['n_lag_edges']}\n"
+               f"n_cross_channel_lag_edges={best['n_cross_channel_lag_edges']}\n")
+    edge_file=args.output/f"n_edges={best['n_edges']}.txt"
+    atomic(edge_file,lambda f:f.write(edge_text.encode('utf-8')))
+    # Remove stale edge summaries only after the new summary is saved.
+    for previous in args.output.glob('n_edges=*.txt'):
+        if previous != edge_file and previous.stem.partition('=')[2].isdigit() and previous.is_file() and not previous.is_symlink():
+            previous.unlink()
+    legacy=args.output/'best_edges.txt'
+    if legacy.is_file() and not legacy.is_symlink():
+        legacy.unlink()
     if args.save_level=='full':
         histories={f'{kind}_{i}':v[j] for i,v in enumerate(result.histories) if v is not None for j,kind in enumerate(('objective','kkt'))}
         atomic(args.output/'optimization_history.npz',lambda f:np.savez_compressed(f,**histories))
         import shutil
         shutil.copyfile(args.output/'plic_statistics'/rows[result.best_index]['statistics_file'],args.output/'plic_statistics.npz')
-    if args.save_figures: figures_sparse(args.output,result,W,Wr,adj,args.features)
+    if args.save_figures: figures_sparse(args.output,result,W,Wr,adj,args.features,group_mode=args.group_mode,lag_weights=(W_lag,Wr_lag),lag_adjacency=adj_lag)
     if args.save_level=='minimal':
         (args.output/'path.npz').unlink(); (args.output/'path.csv').unlink()
     print(json.dumps(summary,indent=2))

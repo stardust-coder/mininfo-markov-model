@@ -69,7 +69,8 @@ HUMAN_EEG_ALL_CHANNELS_91: list[str] = [
 
 
 HUMAN_EEG_CHANNEL_SETS: dict[int, list[str]] = {
-    5: ["Fp1", "Fp2", "F3", "F4", "C3"],
+    # 5: ["Fz", "C3", "Cz", "C4", "Pz"],
+    5: ["F3", "F4", "Cz", "O1", "O2"],
     19: [
         "Fp1", "Fp2", "F3", "F4", "C3", "C4", "P3", "P4", "O1", "O2",
         "F7", "F8", "T3", "T4", "T5", "T6", "Fz", "Pz", "Cz",
@@ -455,45 +456,115 @@ class PACResult:
         return np.concatenate([self.phase[trial],self.amplitude[trial]],axis=1)
 
 
+def _phase_input(dataset, band, channels, trials, filter_order, edge_seconds):
+    fs = dataset.samplerate
+    pb = _band(band, fs)
+    ti = _indices(trials, dataset.n_trials)
+    ci = _indices(channels, dataset.n_channels)
+    names = [dataset.channel_names[i] for i in ci]
+    bad = set(dataset.metadata.get('bad_channels', [])) & set(names)
+    if bad:
+        raise ValueError(f'Selected bad channels: {sorted(bad)}')
+    x = _finite(dataset.data[ti][:, ci])
+    if np.any(np.ptp(x, axis=-1) == 0):
+        raise ValueError('Constant channel/trial')
+    if edge_seconds is None:
+        edge_seconds = 3 / pb[0]
+    if not np.isfinite(edge_seconds) or edge_seconds < 0:
+        raise ValueError('Invalid edge_seconds')
+    margin = int(np.ceil(edge_seconds * fs))
+    if dataset.n_times <= 2 * margin:
+        raise ValueError('Recording too short for requested edge exclusion')
+    meta = dict(dataset=dataset.name, source_metadata=dataset.metadata,
+                channel_names=names, trials=ti, samplerate=fs,
+                phase_band=list(pb),
+                filter='Butterworth SOS forward-backward + FFT Hilbert',
+                filter_order=filter_order, edge_samples=margin,
+                edge_seconds_actual=margin/fs, phase_unit='radian',
+                layout='phase only', normalization='none')
+    return x, pb, margin, meta
+
+
+def _interior_window(dataset, window, margin):
+    start, stop = ((margin, dataset.n_times-margin) if window is None
+                   else _slice(window, dataset.n_times))
+    if start < margin or stop > dataset.n_times-margin:
+        raise ValueError('Window intersects excluded filter edges')
+    return start, stop
+
+
+def extract_phase(dataset, band, *, channels=None, trials=None, window=None,
+                  filter_order=4, edge_seconds=None):
+    """Return (trial, time, channel) phases and metadata; never concatenate trials.
+
+    Filter intact trials before cropping. Window uses original trial coordinates.
+    If edge_seconds is None, exclude three cycles of the lower band edge.
+    """
+    x, pb, margin, meta = _phase_input(dataset, band, channels, trials,
+                                       filter_order, edge_seconds)
+    start, stop = _interior_window(dataset, window, margin)
+    phase = hilbert_feature(x, pb, 'phase', samplerate=dataset.samplerate,
+                            filter_order=filter_order)
+    meta['window_samples'] = [start, stop]
+    return phase[..., start:stop].transpose(0, 2, 1), meta
+
+
 def _pac_full(dataset,phase_band,amplitude_band,channels,trials,filter_order,edge_seconds):
-    fs=dataset.samplerate; pb=_band(phase_band,fs); ab=_band(amplitude_band,fs)
-    if pb[1]>=ab[0]: raise ValueError('Phase and amplitude bands must not overlap')
-    if ab[1]-ab[0]<2*pb[1]: warnings.warn('Amplitude band may exclude modulation sidebands; check spectral peaks and sensitivity.')
-    ti=_indices(trials,dataset.n_trials); ci=_indices(channels,dataset.n_channels)
-    bad=set(dataset.metadata.get('bad_channels',[])) & {dataset.channel_names[i] for i in ci}
-    if bad: raise ValueError(f'Selected bad channels: {sorted(bad)}')
-    x=_finite(dataset.data[ti][:,ci]);
-    if np.any(np.ptp(x,axis=-1)==0): raise ValueError('Constant channel/trial')
-    if edge_seconds is None: edge_seconds=3/pb[0]
-    if not np.isfinite(edge_seconds) or edge_seconds<0: raise ValueError('Invalid edge_seconds')
-    margin=int(np.ceil(edge_seconds*fs))
-    if x.shape[-1]<=2*margin: raise ValueError('Recording too short for requested edge exclusion')
-    phase=hilbert_feature(x,pb,'phase',samplerate=fs,filter_order=filter_order)
-    amp=hilbert_feature(x,ab,'envelope',samplerate=fs,filter_order=filter_order)
-    meta={'dataset':dataset.name,'source_metadata':dataset.metadata,'channel_names':[dataset.channel_names[i] for i in ci],
-          'trials':ti,'samplerate':fs,'phase_band':list(pb),'amplitude_band':list(ab),'filter':'Butterworth SOS forward-backward + FFT Hilbert',
-          'filter_order':filter_order,'edge_samples':margin,'edge_seconds_actual':margin/fs,'phase_unit':'radian','layout':'phase then amplitude','normalization':'none'}
-    return phase,amp,margin,meta
+    fs = dataset.samplerate
+    pb = _band(phase_band, fs)
+    ab = _band(amplitude_band, fs)
+    if pb[1] >= ab[0]:
+        raise ValueError('Phase and amplitude bands must not overlap')
+    if ab[1]-ab[0] < 2*pb[1]:
+        warnings.warn('Amplitude band may exclude modulation sidebands; check spectral peaks and sensitivity.')
+    x, pb, margin, meta = _phase_input(dataset, pb, channels, trials,
+                                       filter_order, edge_seconds)
+    phase = hilbert_feature(x, pb, 'phase', samplerate=fs, filter_order=filter_order)
+    amp = hilbert_feature(x, ab, 'envelope', samplerate=fs, filter_order=filter_order)
+    meta.update(amplitude_band=list(ab), layout='phase then amplitude')
+    return phase, amp, margin, meta
 
 
-def _result(p,a,meta,normalization,amplitude_scale):
-    if normalization not in ('none','mean'): raise ValueError('Unknown normalization')
-    if amplitude_scale is not None:
-        if normalization!='mean': raise ValueError('Scale requires normalization=mean')
-        scale=np.asarray(amplitude_scale,float)
-    elif normalization=='mean': scale=a.mean(axis=(0,2))
-    else: scale=np.ones(a.shape[1])
-    if scale.shape!=(a.shape[1],) or not np.isfinite(scale).all() or np.any(scale<=0): raise ValueError('Invalid amplitude scale')
-    meta={**meta,'normalization':normalization,'amplitude_scale':scale.tolist(), 'scale_source':'supplied' if amplitude_scale is not None else ('selected data' if normalization=='mean' else 'none')}
-    return PACResult(p.transpose(0,2,1), (a/scale[None,:,None]).transpose(0,2,1),meta)
+def _result(p, a, meta, normalization, amplitude_scale):
+    """Amplitude scale is a positive divisor, scalar or per-channel vector."""
+    if normalization not in ('none', 'mean', 'fixed'):
+        raise ValueError('Unknown normalization')
+    if normalization == 'mean' and amplitude_scale is not None:
+        # Preserve historical API calls, but record the actual operation.
+        warnings.warn("normalization='mean' with amplitude_scale is deprecated; use 'fixed'",
+                      DeprecationWarning, stacklevel=3)
+        normalization = 'fixed'
+    if normalization == 'fixed':
+        if amplitude_scale is None:
+            raise ValueError('normalization=fixed requires amplitude_scale')
+        scale = np.asarray(amplitude_scale, dtype=float)
+        if scale.ndim == 0:
+            scale = np.full(a.shape[1], float(scale))
+        source = 'supplied'
+    elif amplitude_scale is not None:
+        raise ValueError('amplitude_scale requires normalization=fixed')
+    elif normalization == 'mean':
+        scale = a.mean(axis=(0, 2))
+        source = 'selected data'
+    else:
+        scale = np.ones(a.shape[1])
+        source = 'none'
+    if scale.shape != (a.shape[1],) or not np.isfinite(scale).all() or np.any(scale <= 0):
+        raise ValueError('Invalid amplitude scale')
+    with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+        amplitude = a / scale[None, :, None]
+    if not np.isfinite(amplitude).all():
+        raise ValueError('Nonfinite scaled amplitude')
+    meta = {**meta, 'normalization': normalization, 'amplitude_scale': scale.tolist(),
+            'scale_source': source}
+    return PACResult(p.transpose(0, 2, 1), amplitude.transpose(0, 2, 1), meta)
 
 
 def extract_pac(dataset,phase_band,amplitude_band,*,channels=None,trials=None,window=None,
                 filter_order=4,edge_seconds=None,normalization='none',amplitude_scale=None):
     """Filter complete trials then select contiguous interior samples. Window is in original trial coordinates."""
     p,a,m,meta=_pac_full(dataset,phase_band,amplitude_band,channels,trials,filter_order,edge_seconds)
-    start,stop=(m,dataset.n_times-m) if window is None else _slice(window,dataset.n_times)
-    if start<m or stop>dataset.n_times-m: raise ValueError('Window intersects excluded filter edges')
+    start,stop=_interior_window(dataset,window,m)
     meta['window_samples']=[start,stop]
     return _result(p[...,start:stop],a[...,start:stop],meta,normalization,amplitude_scale)
 

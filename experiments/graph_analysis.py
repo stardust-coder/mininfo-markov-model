@@ -45,6 +45,14 @@ def run(root,output=None,include_refit=False,seed=42,figures=True):
     if out.exists() and any(out.iterdir()): raise FileExistsError(f'Use empty graph output: {out}')
     with np.load(root/'best_model.npz',allow_pickle=False) as f:
         A=f['adjacency']; W=f['weights']; Wr=f['weights_refit']
+        mode=str(f['group_mode'].item()) if 'group_mode' in f else 'edge'
+        lag_data=None
+        if 'theta' in f and 'theta_refit' in f:
+            L=np.linalg.norm(f['theta'],axis=-1); Lr=np.linalg.norm(f['theta_refit'],axis=-1)
+            S=f['adjacency_lag'] if 'adjacency_lag' in f else np.broadcast_to(A,L.shape)
+            if S.shape!=L.shape or Lr.shape!=L.shape or not np.array_equal(S.any(axis=0),A.astype(bool)):
+                raise ValueError('Inconsistent lag support/weights')
+            lag_data=(S,L,Lr)
     if A.ndim!=2 or A.shape[0]!=A.shape[1] or not len(A) or not np.isin(A,[0,1]).all(): raise ValueError('Invalid binary adjacency')
     for w in (W,Wr):
         if w.shape!=A.shape or not np.isfinite(w).all() or np.any(w<0): raise ValueError('Invalid weight matrix')
@@ -55,6 +63,12 @@ def run(root,output=None,include_refit=False,seed=42,figures=True):
     out.mkdir(parents=True,exist_ok=True)
     np.save(out/'binary_adjacency.npy',A); np.save(out/'lasso_weights.npy',W); np.save(out/'refit_weights.npy',Wr)
     write_csv(out/'diagonal.csv',[dict(node=u,selected=int(A[i,i]),lasso=float(W[i,i]),refit=float(Wr[i,i])) for i,u in enumerate(labels)])
+    if lag_data is not None:
+        S,L,Lr=lag_data
+        write_csv(out/'lagwise_weights.csv',[
+            dict(lag=l+1,source=labels[j],target=labels[i],included=int(S[l,i,j]),
+                 lasso=float(L[l,i,j]),refit=float(Lr[l,i,j]))
+            for l in range(len(S)) for i in range(len(A)) for j in range(len(A))])
     support=A.astype(bool).copy(); np.fill_diagonal(support,False)
     global_rows=[]; node_rows=[]; edge_rows=[]; graphs={}
     for name,w in [('binary',A),('lasso',W)]+([('refit',Wr)] if include_refit else []):
@@ -64,7 +78,7 @@ def run(root,output=None,include_refit=False,seed=42,figures=True):
         edge_rows.extend(dict(graph=name,source=u,target=v,**d) for u,v,d in G.edges(data=True))
         nx.write_graphml(G,out/f'{name}_graph.graphml')
     write_csv(out/'global_metrics.csv',global_rows); write_csv(out/'node_metrics.csv',node_rows); write_csv(out/'edge_metrics.csv',edge_rows,['graph','source','target','weight','distance']); write_csv(out/'communities.csv',[{k:r[k] for k in ('graph','node','community')} for r in node_rows])
-    (out/'graph_metadata.json').write_text(json.dumps(dict(source=str(root.resolve()),features=config.get('features'),matrix_orientation='target,source',self_edges='excluded from network metrics, retained in matrices and diagonal.csv',pac='channel projection; paths are not physical phase-to-amplitude chains',distance='1/weight',efficiency='ordered pairs; unreachable contributes zero',clustering='NetworkX directed weighted clustering; weights normalized by maximum',reciprocity='reciprocal directed edges / edges; weighted sum of pairwise minima / total weight',community='directed Louvain',seed=seed,networkx=nx.__version__,channel_names=labels),indent=2))
+    (out/'graph_metadata.json').write_text(json.dumps(dict(source=str(root.resolve()),features=config.get('features'),matrix_orientation='target,source',group_mode=mode,lag_support='included free coefficient blocks; edge mode does not select individual lags',self_edges='excluded from network metrics, retained in matrices and diagonal.csv',pac='channel projection; paths are not physical phase-to-amplitude chains',distance='1/weight',efficiency='ordered pairs; unreachable contributes zero',clustering='NetworkX directed weighted clustering; weights normalized by maximum',reciprocity='reciprocal directed edges / edges; weighted sum of pairwise minima / total weight',community='directed Louvain',seed=seed,networkx=nx.__version__,channel_names=labels),indent=2))
     if (root/'true_graph.npy').is_file():
         from .kuramoto_sparse import evaluate
         truth=np.load(root/'true_graph.npy',allow_pickle=False)

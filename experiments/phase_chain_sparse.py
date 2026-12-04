@@ -73,15 +73,17 @@ def main():
     if a.simulate_only: return
     subprocess.run([sys.executable,'-m','experiments.sparse_plic','--data',str(out/'phase_data.npy'),'--output',str(out/'fit'),'--features','phase-difference','--order','1',*extra],check=True)
     with np.load(out/'fit'/'best_model.npz') as fit:
-        adj=fit['adjacency']; W=fit['weights']; Wr=fit['weights_refit']; coef=fit['theta_refit'].reshape(5,5,2)
+        adj=fit['adjacency']; W=fit['weights']; Wr=fit['weights_refit']; coef=fit['theta_refit']
     report=metrics(A,adj)
-    if theta is not None: report['refit_rmse']=float(np.sqrt(np.mean((coef-theta)**2)))
+    if theta is not None:
+        target=np.zeros_like(coef); target[0]=theta
+        report['refit_rmse']=float(np.sqrt(np.mean((coef-target)**2)))
     rows=[]
     if (out/'fit'/'path.csv').exists():
         with (out/'fit'/'path.csv').open() as f:
             for row in csv.DictReader(f):
                 if row['status']!='ok': continue
-                pred=np.zeros(25,dtype=np.uint8); pred[json.loads(row['active_groups'])]=1
+                pred=np.zeros(25,dtype=np.uint8); pred[np.asarray(json.loads(row['active_groups']),dtype=int)%25]=1
                 rows.append(dict(index=int(row['index']),alpha=float(row['alpha']),plic=float(row['plic_nw']),**metrics(A,pred.reshape(5,5))))
         if rows:
             with (out/'recovery_path.csv').open('w',newline='') as f:

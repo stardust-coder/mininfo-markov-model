@@ -1,11 +1,13 @@
 import numpy as np
 
 def var_groups(p, order, mode='edge'):
-    """Group labels aligned with var_features; edge groups span all lags."""
+    """Group labels aligned with var_features; edge groups span all lags; edge-lag groups select each lag/pair."""
     if p < 1 or order < 1:
         raise ValueError('p and order must be positive')
     if mode == 'edge':
         return np.tile(np.arange(p*p), order)
+    if mode == 'edge-lag':
+        return np.arange(order*p*p)
     if mode == 'lag':
         return np.repeat(np.arange(order), p*p)
     if mode == 'source':
