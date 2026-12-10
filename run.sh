@@ -1,0 +1,2 @@
+# FEATURES=phase-difference ORDER=3 OUTPUT=results/d3 bash scripts/run_sparse.sh data.npy
+FEATURES=phase-difference ORDER=1 TARGET_MULTIPLIER=2 SOURCE_MULTIPLIER=2 OUTPUT=results/m2n2d1 bash scripts/run_sparse.sh data.npy

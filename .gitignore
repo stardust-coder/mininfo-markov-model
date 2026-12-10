@@ -1,7 +1,6 @@
 # Experiment results
 /results/*
 !/results/.gitkeep
-run.sh
 
 # Local datasets
 /data/*

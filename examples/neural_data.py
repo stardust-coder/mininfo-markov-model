@@ -70,7 +70,7 @@ HUMAN_EEG_ALL_CHANNELS_91: list[str] = [
 
 HUMAN_EEG_CHANNEL_SETS: dict[int, list[str]] = {
     # 5: ["Fz", "C3", "Cz", "C4", "Pz"],
-    5: ["F3", "F4", "Cz", "O1", "O2"],
+    5: ["F3", "Fz", "F4", "O1", "O2"],
     19: [
         "Fp1", "Fp2", "F3", "F4", "C3", "C4", "P3", "P4", "O1", "O2",
         "F7", "F8", "T3", "T4", "T5", "T6", "Fz", "Pz", "Cz",
