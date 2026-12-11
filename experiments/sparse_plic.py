@@ -13,7 +13,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--data',required=True,type=Path,help='(time, channels) .npy; radians for torus')
     p.add_argument('--output',required=True,type=Path)
-    p.add_argument('--features',choices=['torus','var','phase-difference','phase-amplitude','custom'],default='torus')
+    p.add_argument('--features',choices=['torus','var','phase-difference','phase-amplitude','custom'],default='var')
     p.add_argument('--custom-h',help='Importable module:function (edge layout)')
     p.add_argument('--custom-components',type=int,default=1)
     p.add_argument('--refine-rounds',type=int,default=0)

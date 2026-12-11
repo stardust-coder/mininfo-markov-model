@@ -1,4 +1,4 @@
-"""Prepare a single EEG epoch for phase-phase or phase-amplitude MIMM."""
+"""Prepare independently transformed EEG epochs for phase-phase or phase-amplitude MIMM."""
 import argparse
 from pathlib import Path
 import sys
@@ -17,13 +17,16 @@ def main():
     p.add_argument('--data-dir', type=Path, required=True)
     p.add_argument('--patient', type=int, required=True)
     p.add_argument('--state', required=True)
-    p.add_argument('--trial', type=int, required=True, help='Zero-based epoch index')
+    selection = p.add_mutually_exclusive_group()
+    selection.add_argument('--trial', type=int, help='Single zero-based epoch index')
+    selection.add_argument('--trials', type=int, nargs='+', help='Zero-based epoch indices (default: 0 through 9)')
+    p.add_argument('--stride', type=int, default=10, help='Keep every stride-th sample within each transformed epoch')
     p.add_argument('--dim', type=int, default=5, choices=[5, 19, 61, 91])
     p.add_argument('--mode', choices=['phase-phase', 'phase-amplitude'],
                    default='phase-amplitude')
     p.add_argument('--phase-band', type=float, nargs=2, default=(.5, 1.5))
     p.add_argument('--amplitude-band', type=float, nargs=2, default=(8, 15))
-    p.add_argument('--edge-seconds', type=float, default=2)
+    p.add_argument('--edge-seconds', type=float, default=0)
     p.add_argument('--normalization', choices=['none', 'mean', 'fixed'], default='none')
     p.add_argument('--amplitude-scale', type=float, default=None,
                    help='Positive common amplitude divisor for fixed normalization')
@@ -48,25 +51,38 @@ def main():
         p.error('Phase and amplitude bands must not overlap')
     if not np.isfinite(a.edge_seconds) or a.edge_seconds < 0:
         p.error('--edge-seconds must be finite and nonnegative')
-    if a.trial < 0:
-        p.error('--trial must be nonnegative')
+    trials = [a.trial] if a.trial is not None else (a.trials if a.trials is not None else list(range(10)))
+    if min(trials) < 0 or len(set(trials)) != len(trials):
+        p.error('Trial indices must be nonnegative and unique')
+    if a.stride < 1:
+        p.error('--stride must be positive')
 
     d = load_human_eeg(a.patient, a.state, data_dir=a.data_dir)
     if d.samplerate != 250:
         p.error('Expected 250 Hz EEG')
-    if a.trial >= d.n_trials:
-        p.error(f'--trial must be in [0, {d.n_trials - 1}]')
+    if max(trials) >= d.n_trials:
+        p.error(f'Requested trial indices exceed available range [0, {d.n_trials - 1}]; specify --trials explicitly')
     try:
         channels = human_channel_indices(d, a.dim)
         if a.mode == 'phase-amplitude':
             r = extract_pac(d, a.phase_band, a.amplitude_band, channels=channels,
-                            trials=[a.trial], edge_seconds=a.edge_seconds,
+                            trials=trials, edge_seconds=a.edge_seconds,
                             normalization=a.normalization, amplitude_scale=a.amplitude_scale)
-            x, meta = r.matrix(), r.metadata
+            epochs, meta = np.concatenate([r.phase, r.amplitude], axis=2), r.metadata
         else:
             phase, meta = extract_phase(d, a.phase_band, channels=channels,
-                                        trials=[a.trial], edge_seconds=a.edge_seconds)
-            x = phase[0]
+                                        trials=trials, edge_seconds=a.edge_seconds)
+            epochs = phase
+        epochs = epochs[:, ::a.stride, :]
+        length = epochs.shape[1]
+        x = epochs.reshape(-1, epochs.shape[-1])
+        meta = {**meta, 'original_samplerate': d.samplerate,
+                'samplerate': d.samplerate / a.stride, 'stride': a.stride,
+                'trial_lengths': [length] * len(trials),
+                'trial_offsets': [i * length for i in range(len(trials) + 1)],
+                'concatenated_trials': True}
+        if len(trials) > 1:
+            print('WARNING: concatenated epochs are not one continuous time series; exclude cross-trial transitions in temporal inference.', file=sys.stderr)
         save_data(x, {**meta, 'features': a.mode, 'patient': a.patient,
                       'state_id': a.state}, output=a.output)
     except ValueError as exc:
