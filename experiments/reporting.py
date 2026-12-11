@@ -199,37 +199,20 @@ def figures_sparse(out,result,W,Wr,adj,features='torus',*,group_mode='edge',lag_
     ax.set(ylabel='Criterion component (symlog)',title='PLIC components (nonempty models)'); ax.legend(fontsize='x-small'); ax.grid(alpha=.2)
     fig.savefig(folder/'plic_path.png',dpi=160); plt.close(fig)
 
-    truth=None
-    truth_path=out/'true_graph.npy'
-    if truth_path.is_file():
-        try:
-            truth=np.asarray(np.load(truth_path,allow_pickle=False))
-            if truth.shape!=adj.shape:
-                truth=None
-        except Exception:
-            truth=None
-    if truth is not None:
-        fig_truth,ax_truth=plt.subplots(1,1,figsize=(4.2,4),layout='constrained')
-        im=ax_truth.imshow(truth,vmin=0,vmax=1)
-        fig_truth.colorbar(im,ax=ax_truth)
-        ax_truth.set(title='True adjacency',xlabel='Phase source' if pac else 'Source',ylabel='Amplitude target' if pac else 'Target')
-        fig_truth.savefig(folder/'true_adjacency.png',dpi=160)
-        plt.close(fig_truth)
-        matrices=[('True adjacency',truth,True),('Selected adjacency (all lags)',adj,True),('Group Lasso weights',W,False),('Refitted weights',Wr,False)]
-        fig,axs=plt.subplots(2,2,figsize=(10,9),layout='constrained')
-        axs=np.asarray(axs).reshape(-1)
-    else:
-        (folder/'true_adjacency.png').unlink(missing_ok=True)
-        matrices=[('Selected adjacency (all lags)',adj,True),('Group Lasso weights',W,False),('Refitted weights',Wr,False)]
-        fig,axs=plt.subplots(1,3,figsize=(13,4.5),layout='constrained')
-        axs=np.asarray(axs)
+    matrices=[('Selected adjacency (all lags)',adj,True),('Group Lasso weights',W,False),('Refitted weights',Wr,False)]
+    fig,axs=plt.subplots(1,3,figsize=(13,4.5),layout='constrained')
     for ax,(name,m,binary) in zip(axs,matrices):
         im=ax.imshow(m,vmin=0,**({'vmax':1} if binary else {}))
         fig.colorbar(im,ax=ax)
         ax.set(title=name,xlabel='Phase source' if pac else 'Source',ylabel='Amplitude target' if pac else 'Target')
     fig.savefig(folder/'network.png',dpi=160); plt.close(fig)
+    (folder/'true_adjacency.png').unlink(missing_ok=True)
     if lag_weights is not None:
         figures_lagwise(folder, *lag_weights, lag_adjacency, group_mode, pac)
+    from .candidate_figures import path_entries, write_figures
+    write_figures(out, path_entries(result.records, best, adj.shape[0], order,
+                                   group_mode, getattr(result, 'criterion', 'plic_nw')),
+                  group_mode=group_mode, pac=pac)
     # Remove obsolete files from a resumed run only after successful rendering.
     for name in ('regularization_path','active_edges','adjacency','weights','weights_refit'):
         (folder/f'{name}.png').unlink(missing_ok=True)
