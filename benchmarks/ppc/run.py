@@ -21,6 +21,7 @@ def main():
     ap.add_argument('--artg-form',choices=('difference','full'),default='difference')
     ap.add_argument('--artg-threshold',type=float,help='Descriptive cutoff for dense AR-TG edge norms (strict >); not a test')
     ap.add_argument('--test-data',type=Path); ap.add_argument('--te-train-fraction',type=float,default=.7); ap.add_argument('--te-gap',type=int); ap.add_argument('--te-draws',type=int,default=128); ap.add_argument('--te-cov-ridge',type=float,default=.1); ap.add_argument('--te-threshold',type=float,help='Optional descriptive threshold in nats; not a significance test')
+    ap.add_argument('--no-figures', action='store_true', help='Skip all plots')
     a=ap.parse_args()
     from .devices import parse_devices
     from experiments.candidate_figures import render_saved_run
@@ -58,7 +59,7 @@ def main():
         from .artg_te import run
         test=np.load(a.test_data,allow_pickle=False).astype(float) if a.test_data else None
         if a.test_data: config['test_data_sha256']=hashlib.sha256(a.test_data.read_bytes()).hexdigest()
-        W,summary,extra=run(x,a.order,sparse=a.method=='artg_sparse_te',sparse_options=dict(n_alphas=a.n_alphas,alpha_min_ratio=a.alpha_min_ratio,l2=a.l2,tol=a.tol,relative_tol=a.relative_tol,max_iter=a.max_iter),test=test,train_fraction=a.te_train_fraction,gap=a.te_gap,device=a.device,ridge=a.refit_ridge,tol=a.refit_tol,max_iter=a.refit_max_iter,draws=a.te_draws,cov_ridge=a.te_cov_ridge,seed=a.seed,group_mode=a.group_mode,weight_mode=a.weights,path_out=out if a.method=='artg_sparse_te' else None,form=a.artg_form)
+        W,summary,extra=run(x,a.order,sparse=a.method=='artg_sparse_te',sparse_options=dict(n_alphas=a.n_alphas,alpha_min_ratio=a.alpha_min_ratio,l2=a.l2,tol=a.tol,relative_tol=a.relative_tol,max_iter=a.max_iter),test=test,train_fraction=a.te_train_fraction,gap=a.te_gap,device=a.device,ridge=a.refit_ridge,tol=a.refit_tol,max_iter=a.refit_max_iter,draws=a.te_draws,cov_ridge=a.te_cov_ridge,seed=a.seed,group_mode=a.group_mode,weight_mode=a.weights,path_out=out if a.method=='artg_sparse_te' else None,form=a.artg_form,save_figures=not a.no_figures)
         if a.method=='artg_dense_te': clear_path()
         A=None if a.te_threshold is None else (W>a.te_threshold).astype(int)
         summary.update(method=a.method,directed=True,criterion='heldout_multivariate_te',n_edges=None if A is None else int(A.sum()),threshold=a.te_threshold,units='nats')
@@ -67,8 +68,9 @@ def main():
         for old in out.glob('n_edges=*.txt'): old.unlink()
         if A is not None: (out/f'n_edges={A.sum()}.txt').write_text(f'n_edges={A.sum()}\n')
         from .reporting import te_figures
-        te_figures(out,W,A)
-        render_saved_run(out)
+        if not a.no_figures:
+            te_figures(out,W,A)
+            render_saved_run(out)
         print(json.dumps(summary,indent=2)); return
     if a.method=='artg_dense':
         from .artg import design,objective
@@ -93,8 +95,9 @@ def main():
         for old in out.glob('n_edges=*.txt'): old.unlink()
         if A is not None: (out/f'n_edges={A.sum()}.txt').write_text(f'n_edges={A.sum()}\nn_cross_channel_edges={A.sum()-np.trace(A)}\n')
         from .reporting import dense_figures
-        dense_figures(out,W,A)
-        render_saved_run(out)
+        if not a.no_figures:
+            dense_figures(out,W,A)
+            render_saved_run(out)
         print(json.dumps(summary,indent=2)); return
     extra={}; rows=None
     if a.method in ('artg_sparse','fourier_var','phase_dynamics'):
@@ -127,8 +130,9 @@ def main():
     for old in out.glob('n_edges=*.txt'): old.unlink()
     (out/f'n_edges={A.sum()}.txt').write_text(f'n_edges={A.sum()}\nn_cross_channel_edges={A.sum()-np.trace(A)}\n')
     from .reporting import figures
-    figures(out,A,W,Wr,rows,summary,adjusted=extra.get('pvalues_adjusted'),significance=a.significance)
-    if a.method not in ('plv','pli','phase_te'): render_saved_run(out)
+    if not a.no_figures:
+        figures(out,A,W,Wr,rows,summary,adjusted=extra.get('pvalues_adjusted'),significance=a.significance)
+        if a.method not in ('plv','pli','phase_te'): render_saved_run(out)
     print(json.dumps(summary,indent=2))
 
 if __name__=='__main__': main()

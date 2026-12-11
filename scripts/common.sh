@@ -5,7 +5,9 @@ export PYTHONUNBUFFERED=1
 PYTHON=${PYTHON:-python}
 DEVICES=${DEVICES:-cuda:0,cuda:1,cuda:2,cuda:3}
 PARALLEL_MODE=${PARALLEL_MODE:-block-warm}
-SPARSE=(--group-mode "${GROUP_MODE:-edge}" --weights "${GROUP_WEIGHTS:-unit}" --hac "${HAC:-nw}" --devices "$DEVICES" --parallel-mode "$PARALLEL_MODE" --n-alphas "${N_ALPHAS:-81}" --alpha-min-ratio "${ALPHA_MIN_RATIO:-1e-8}" --refine-rounds "${REFINE_ROUNDS:-0}" --refine-points "${REFINE_POINTS:-4}" --refine-max-intervals "${REFINE_MAX_INTERVALS:-8}" --path-solver "${PATH_SOLVER:-prox-newton}" --relative-tol "${RELATIVE_TOL:-1e-3}" --tol "${TOL:-1e-6}" --design-mode "${DESIGN_MODE:-cached}" --save-level "${SAVE_LEVEL:-full}" --save-figures --save-log --checkpoint-every "${CHECKPOINT_EVERY:-1}")
+SPARSE=(--group-mode "${GROUP_MODE:-edge}" --weights "${GROUP_WEIGHTS:-unit}" --hac "${HAC:-nw}" --devices "$DEVICES" --parallel-mode "$PARALLEL_MODE" --n-alphas "${N_ALPHAS:-81}" --alpha-min-ratio "${ALPHA_MIN_RATIO:-1e-8}" --refine-rounds "${REFINE_ROUNDS:-0}" --refine-points "${REFINE_POINTS:-4}" --refine-max-intervals "${REFINE_MAX_INTERVALS:-8}" --path-solver "${PATH_SOLVER:-prox-newton}" --relative-tol "${RELATIVE_TOL:-1e-3}" --tol "${TOL:-1e-6}" --design-mode "${DESIGN_MODE:-cached}" --save-level "${SAVE_LEVEL:-full}" --save-log --checkpoint-every "${CHECKPOINT_EVERY:-1}")
+
+if [[ ${SAVE_FIGURES:-1} == 1 ]]; then SPARSE+=(--save-figures); fi
 
 SPARSE+=(--chunk-size "${CHUNK_SIZE:-8192}")
 

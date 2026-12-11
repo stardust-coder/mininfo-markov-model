@@ -103,7 +103,7 @@ def fit_sparse(train,order,device,ridge,tol,max_iter,options,group_mode="edge",w
     return natural,rows[best],support
 
 
-def run(x,order,*,sparse=False,sparse_options=None,test=None,train_fraction=.7,gap=None,device='cpu',ridge=0.,tol=1e-7,max_iter=2000,draws=128,cov_ridge=.1,seed=0,group_mode="edge",weight_mode="unit",path_out=None,form="difference"):
+def run(x,order,*,sparse=False,sparse_options=None,test=None,train_fraction=.7,gap=None,device='cpu',ridge=0.,tol=1e-7,max_iter=2000,draws=128,cov_ridge=.1,seed=0,group_mode="edge",weight_mode="unit",path_out=None,form="difference",save_figures=True):
     c=coefficient_count(form)
     if test is None:
         if not 0<train_fraction<1: raise ValueError('train_fraction must be in (0,1)')
@@ -120,7 +120,7 @@ def run(x,order,*,sparse=False,sparse_options=None,test=None,train_fraction=.7,g
         if path_out is not None:
             from .reporting import save_path, path_figure
             save_path(path_out,path,train.shape[1],order,c,2,group_mode,weight_mode)
-            path_figure(path_out,path[2],dict(best=best))
+            if save_figures: path_figure(path_out,path[2],dict(best=best))
         diagnostics=dict(prediction_fit='sparse',prediction_best=best,prediction_criterion='aic' if ridge==0 else 'aic_ridge_approx')
     else:
         B,residual=fit(train,order,device,ridge,tol,max_iter,form=form)

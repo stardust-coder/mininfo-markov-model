@@ -7,6 +7,7 @@ if [[ -n ${DEVICES:-} && -n ${DEVICE:-} ]]; then echo "Specify DEVICES or DEVICE
 if [[ -n ${GROUP_WEIGHTS:-} && -n ${GROUP_WEIGHT:-} && $GROUP_WEIGHTS != "$GROUP_WEIGHT" ]]; then echo "Conflicting GROUP_WEIGHTS and GROUP_WEIGHT" >&2; exit 2; fi
 OUTPUT=${OUTPUT:-results/ppc_benchmark/$METHOD}
 EXTRA=()
+if [[ ${SAVE_FIGURES:-1} == 0 ]]; then EXTRA+=(--no-figures); fi
 if [[ -n ${ARTG_FORM:-} ]]; then EXTRA+=(--artg-form "$ARTG_FORM"); fi
 if [[ -n ${ARTG_THRESHOLD:-} ]]; then EXTRA+=(--artg-threshold "$ARTG_THRESHOLD"); fi
 if [[ -n ${TEST_DATA:-} ]]; then EXTRA+=(--test-data "$TEST_DATA"); fi
