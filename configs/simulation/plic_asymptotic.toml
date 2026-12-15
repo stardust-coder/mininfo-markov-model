@@ -1,0 +1,5 @@
+kind = "plic_asymptotic"
+sizes = [100, 250, 500, 1000, 2000, 4000]
+outer = 1000
+inner = 500
+output = "results/plic_asymptotic"

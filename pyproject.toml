@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 name = "mimm-ple-research"
 version = "1.1.0"
 requires-python = ">=3.9"
-dependencies = ["numpy", "scipy"]
+dependencies = ["numpy", "scipy", "tomli>=1.1; python_version < '3.11'"]
 [project.optional-dependencies]
 torch = ["torch>=2.0"]
 figures = ["matplotlib>=3.5"]

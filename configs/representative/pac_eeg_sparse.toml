@@ -1,0 +1,22 @@
+kind = "representative_eeg"
+methods = ["mimm_sparse"]
+output = "results/representative/pac_eeg_sparse"
+band = "all"
+[data]
+data_dir = "../data/Sedation-RestingState"
+patient = 2
+state = "000"
+trial = 0
+n_epochs = 10
+dim = 5
+mode = "phase-amplitude"
+stride = 1
+normalization = "fixed"
+amplitude_scale = 1e-6
+edge_seconds = 0
+[bands.slow_alpha]
+phase_band = [0.5, 1.5]
+amplitude_band = [8, 15]
+[bands.theta_gamma]
+phase_band = [4, 8]
+amplitude_band = [30, 45]

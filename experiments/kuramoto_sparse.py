@@ -10,28 +10,53 @@ import sys
 import numpy as np
 
 
-def simulate(N, seed=42, directed=False, T=15., base_k=.4, dt=.01, edge_probability=.2, noise_kappa=300.):
-    if N<2 or not (0<=edge_probability<=1) or min(T,dt,noise_kappa)<=0 or base_k<0:
+NOISE_CORRELATION = 0.5
+
+
+def simulate(N, seed=42, directed=False, T=250., base_k=5., dt=.01,
+             edge_probability=.2, noise_sigma=2.0, omega_mean=2*np.pi, omega_sd=1., burn_in=5000):
+    """Euler–Maruyama for dtheta = (omega + K sin(delta theta)) dt + sigma dW.
+
+    Brownian components have fixed pairwise correlation NOISE_CORRELATION.
+    K is the effective target-by-source coupling matrix, base_k per edge.
+    T is retained physical duration after burn_in additional steps; noise_sigma is diffusion amplitude, not step SD.
+    """
+    if (N < 2 or not np.isfinite([T, base_k, dt, edge_probability, noise_sigma,
+                                  omega_mean, omega_sd]).all()
+            or not 0 <= edge_probability <= 1 or min(T, dt) <= 0
+            or min(base_k, noise_sigma, omega_sd) < 0):
         raise ValueError('Invalid simulation settings')
-    steps=int(T/dt)
-    if steps<4: raise ValueError('Too few time steps')
-    graph_seed, dynamics_seed=np.random.SeedSequence(seed).spawn(2)
-    rng=np.random.default_rng(dynamics_seed)
-    graph_rng=np.random.default_rng(graph_seed)
-    K=np.zeros((N,N))
+    if not isinstance(burn_in, (int, np.integer)) or burn_in < 0:
+        raise ValueError("burn_in must be a nonnegative integer")
+    steps = int(round(T / dt))
+    if steps < 4 or not np.isclose(steps * dt, T, rtol=1e-12, atol=1e-12):
+        raise ValueError('T must be an integer number of time steps (at least four)')
+    graph_seed, dynamics_seed = np.random.SeedSequence(seed).spawn(2)
+    rng = np.random.default_rng(dynamics_seed)
+    graph_rng = np.random.default_rng(graph_seed)
+    K = np.zeros((N, N))
     for i in range(N):
-        for j in range(N) if directed else range(i+1,N):
-            if i!=j and graph_rng.random()<edge_probability:
-                K[j,i]=base_k
-                if not directed: K[i,j]=base_k
-    theta=rng.uniform(0,2*np.pi,N); omega=rng.normal(11.5,2,N)
-    X=np.empty((steps,N)); R=np.empty(steps)
-    for t in range(steps):
-        theta=np.mod(theta,2*np.pi); X[t]=theta
-        R[t]=abs(np.exp(1j*theta).mean())
-        coupling=np.sum(K*np.sin(theta[None,:]-theta[:,None]),axis=1)
-        theta=theta+dt*(omega+coupling)+rng.vonmises(0,noise_kappa,N)
-    return X,K,omega,R
+        for j in range(N) if directed else range(i+1, N):
+            if i != j and graph_rng.random() < edge_probability:
+                K[j, i] = base_k
+                if not directed:
+                    K[i, j] = base_k
+    theta = rng.uniform(0, 2*np.pi, N)
+    omega = rng.normal(omega_mean, omega_sd, N)
+    X = np.empty((steps, N))
+    R = np.empty(steps)
+    noise_scale = noise_sigma * np.sqrt(dt)
+    independent_scale = np.sqrt(1 - NOISE_CORRELATION)
+    common_scale = np.sqrt(NOISE_CORRELATION)
+    for t in range(-burn_in, steps):
+        theta = np.mod(theta, 2*np.pi)
+        if t >= 0:
+            X[t] = theta
+            R[t] = abs(np.exp(1j*theta).mean())
+        coupling = np.sum(K * np.sin(theta[None, :] - theta[:, None]), axis=1)
+        noise = independent_scale * rng.standard_normal(N) + common_scale * rng.standard_normal()
+        theta = theta + dt * (omega + coupling) + noise_scale * noise
+    return X, K, omega, R
 
 
 def evaluate(K,adj):
@@ -44,11 +69,12 @@ def evaluate(K,adj):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--nodes',type=int,default=5); p.add_argument('--seed',type=int,default=42)
-    p.add_argument('--directed',action='store_true'); p.add_argument('--T',type=float,default=15.)
-    p.add_argument('--dt',type=float,default=.01); p.add_argument('--base-k',type=float,default=.4)
-    p.add_argument('--edge-probability',type=float,default=.2); p.add_argument('--noise-kappa',type=float,default=300.)
-    p.add_argument('--burn-in',type=int,default=0,help='Discard this many initial time steps')
-    p.add_argument('--stride',type=int,default=1); p.add_argument('--output',type=Path,required=True)
+    p.add_argument('--directed',action='store_true'); p.add_argument('--T',type=float,default=250.)
+    p.add_argument('--dt',type=float,default=.01); p.add_argument('--base-k',type=float,default=5.)
+    p.add_argument('--edge-probability',type=float,default=.2); p.add_argument('--noise-sigma',type=float,default=2.0)
+    p.add_argument('--omega-mean',type=float,default=2*np.pi); p.add_argument('--omega-sd',type=float,default=1.)
+    p.add_argument('--burn-in',type=int,default=5000,help='Additional initial integration steps discarded before T')
+    p.add_argument('--stride',type=int,default=10); p.add_argument('--output',type=Path,required=True)
     p.add_argument('--simulate-only',action='store_true'); p.add_argument('sparse_args',nargs=argparse.REMAINDER)
     a=p.parse_args(); out=a.output
     extra=a.sparse_args[1:] if a.sparse_args[:1]==['--'] else a.sparse_args
@@ -56,11 +82,11 @@ def main():
     if any(v.split('=')[0] in ('--data','--output','--features','--order') for v in extra): p.error('data/output/features/order are fixed by this experiment')
     if not resume and out.exists() and any(out.iterdir()): p.error('Output directory must be empty')
     if a.burn_in<0 or a.stride<1: p.error('Invalid burn-in or stride')
-    X,K,omega,R=simulate(a.nodes,a.seed,a.directed,a.T,a.base_k,a.dt,a.edge_probability,a.noise_kappa)
-    data=X[a.burn_in::a.stride]
+    X,K,omega,R=simulate(a.nodes,a.seed,a.directed,a.T,a.base_k,a.dt,a.edge_probability,a.noise_sigma,a.omega_mean,a.omega_sd,burn_in=a.burn_in)
+    data=X[::a.stride]
     if len(data)<4: p.error('Too few observations after burn-in/stride')
     out.mkdir(parents=True,exist_ok=True)
-    config={k:v for k,v in vars(a).items() if k not in ('output','sparse_args')}; config.update(n=len(data),sampling_interval=a.dt*a.stride,feature='cos/sin(current target - lagged source)',order=1)
+    config={k:v for k,v in vars(a).items() if k not in ('output','sparse_args')}; config.update(simulator='euler_maruyama',coupling_normalization='none',noise_correlation=NOISE_CORRELATION,n=len(data),sampling_interval=a.dt*a.stride,feature='cos/sin(current target - lagged source)',order=1)
     if resume:
         if json.loads((out/'simulation_config.json').read_text())!=config or not np.array_equal(np.load(out/'phase_data.npy'),data) or not np.array_equal(np.load(out/'K_true.npy'),K): p.error('Simulation settings or data differ from original run')
     else:

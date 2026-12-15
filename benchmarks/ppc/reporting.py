@@ -10,9 +10,9 @@ def figures(out,A,W,Wr,rows,summary,*,adjusted=None,significance=.05):
     out=Path(out)/'figures'; out.mkdir(exist_ok=True)
     p=len(A); mats=[A,W]+([Wr] if Wr is not None else []); titles=['Selected adjacency','Weights']+(['Refitted weights'] if Wr is not None else [])
     if adjusted is not None:
-        titles[0]=f'Selected adjacency (Holm {significance:g})'
+        titles[0]=f"Selected adjacency ({summary.get('criterion', 'adjusted').split('_')[0]} {significance:g})"
         titles[1]=summary['method'].upper()+' weights'
-        mats.append(adjusted); titles.append('Holm-adjusted p-values')
+        mats.append(adjusted); titles.append('Adjusted p-values')
     fig,axes=plt.subplots(1,len(mats),figsize=(4.5*len(mats),4.5),layout='constrained')
     for k,(ax,m,title) in enumerate(zip(axes,mats,titles)):
         is_p=adjusted is not None and m is adjusted

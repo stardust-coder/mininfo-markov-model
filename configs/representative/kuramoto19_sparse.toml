@@ -1,0 +1,16 @@
+kind = "representative_kuramoto"
+methods = ["mimm_sparse"]
+output = "results/representative/kuramoto19_sparse"
+
+[data]
+nodes = 19
+base_k = 5.0
+stride = 10
+n_samples = 2500
+dt = 0.01
+burn_in = 5000
+seed = 42
+edge_probability = 0.2
+noise_sigma = 2.0
+omega_mean = 6.283185307179586
+omega_sd = 1.0

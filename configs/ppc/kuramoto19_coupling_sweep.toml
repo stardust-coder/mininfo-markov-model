@@ -1,0 +1,30 @@
+# One seed, five coupling strengths; exploratory eight-method sweep.
+methods = ["mimm", "artg_dense", "artg_sparse", "artg_dense_te", "fourier_var", "phase_dynamics", "plv", "pli"]
+artg_threshold = 0.5
+te_threshold = 0.01
+
+kind = "ppc_kuramoto"
+[data]
+base_k = ["1", "2.5", "5", "7.5", "10"]
+strides = [10]
+n_samples = 2500
+dt = 0.01
+burn_in = 5000
+nodes = 19
+seed = 42
+directed = true
+edge_probability = 0.2
+noise_sigma = 2.0
+omega_mean = 6.283185307179586
+omega_sd = 1.0
+[paths]
+data = "data/kuramoto19_coupling_sweep"
+results = "results/kuramoto19_coupling_sweep"
+logs = "logs/kuramoto19_coupling_sweep"
+
+[surrogate]
+method = "circular_shift"
+n_surrogates = 999
+seed = 0
+alpha = 0.05
+correction = "bh"

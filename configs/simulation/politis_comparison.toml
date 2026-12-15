@@ -1,0 +1,5 @@
+kind = "simulation"
+module = "experiments.compare_politis"
+requires_input = true
+[options]
+"--output" = ["OUTPUT", "@input/politis_comparison"]

@@ -1,0 +1,18 @@
+kind = "simulation"
+module = "experiments.kuramoto_sparse"
+sparse = true
+[options]
+"--nodes" = ["NODES", "5"]
+"--seed" = ["SEED", "42"]
+"--T" = ["T", "250"]
+"--dt" = ["DT", "0.01"]
+"--base-k" = ["BASE_K", "5.0"]
+"--edge-probability" = ["EDGE_PROBABILITY", "0.2"]
+"--noise-sigma" = ["NOISE_SIGMA", "2.0"]
+"--omega-mean" = ["OMEGA_MEAN", "6.283185307179586"]
+"--omega-sd" = ["OMEGA_SD", "1.0"]
+"--burn-in" = ["BURN_IN", "5000"]
+"--stride" = ["STRIDE", "10"]
+"--output" = ["OUTPUT", "results/kuramoto"]
+[flags]
+"--directed" = ["DIRECTED", "1"]

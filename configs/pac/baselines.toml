@@ -1,0 +1,16 @@
+kind = "pac_baseline"
+methods = ["tort_mi", "glm_cfc"]
+output = "results/pac_baseline"
+[env]
+N_SURROGATES = 999
+BINS = 18
+KNOTS = 10
+SEED = 0
+SIGNIFICANCE = 0.05
+
+[surrogate]
+method = "circular_shift"
+n_surrogates = 999
+seed = 0
+alpha = 0.05
+correction = "bh"

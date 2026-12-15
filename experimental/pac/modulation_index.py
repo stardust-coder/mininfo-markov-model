@@ -42,8 +42,8 @@ def holm_adjust(pvalues):
     return adjusted.reshape(np.shape(pvalues))
 
 
-def tort_mi_surrogates(x, n_bins=18, alpha=.05):
-    """All circular amplitude shifts; one-sided rank test, Holm across p*p.
+def tort_mi_surrogates(x, n_bins=18, alpha=.05, *, shifts=None, return_null=False):
+    """All or specified circular amplitude shifts; one-sided rank test, Holm across p*p.
 
     Validity requires relative circular-shift invariance under the null.
     The FFT computes bin sums for every shift without repeated MI calls.
@@ -53,8 +53,12 @@ def tort_mi_surrogates(x, n_bins=18, alpha=.05):
     mi = tort_mi(x, n_bins)
     x = np.asarray(x, dtype=float)
     n, p = len(x), mi.shape[0]
+    shifts = np.arange(1,n) if shifts is None else np.asarray(shifts)
+    if shifts.ndim != 1 or not np.issubdtype(shifts.dtype,np.integer) or np.any((shifts<1)|(shifts>=n)) or len(np.unique(shifts)) != len(shifts):
+        raise ValueError('Expected distinct nonidentity circular shifts')
     phase, amp = x[:, :p], x[:, p:]
     raw = np.full_like(mi, np.nan)
+    all_null = np.full((p,p,n), np.nan) if return_null else None
     edges = np.linspace(-np.pi, np.pi, n_bins+1)
     scale = amp.max(axis=0)
     amp_fft = np.fft.rfft(amp / np.where(scale > 0, scale, 1.), axis=0)
@@ -76,11 +80,12 @@ def tort_mi_surrogates(x, n_bins=18, alpha=.05):
             nz = probs > 0
             terms[nz] = probs[nz] * np.log(n_bins * probs[nz])
             null = np.clip(terms.sum(axis=0) / np.log(n_bins), 0., 1.)
+            if return_null: all_null[i,j] = null
             # Include ties conservatively; identity shift contributes one.
-            raw[i, j] = (1 + np.count_nonzero(null[1:] >= mi[i, j] - 1e-12)) / n
+            raw[i, j] = (1 + np.count_nonzero(null[shifts] >= mi[i, j] - 1e-12)) / (len(shifts)+1)
     adjusted = holm_adjust(raw)
     adjacency = np.where(np.isfinite(adjusted), (adjusted <= alpha).astype(float), np.nan)
-    return mi, raw, adjusted, adjacency
+    return (mi, raw, adjusted, adjacency, all_null) if return_null else (mi, raw, adjusted, adjacency)
 
 
 def save_tort_mi(out, x):

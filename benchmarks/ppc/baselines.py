@@ -1,6 +1,7 @@
 """Phase-only marginal measures and conditional regression baselines."""
 import numpy as np
 from .artg import design, objective
+from benchmarks.surrogates import adjust, circular_shifts, rank_p, joint_offsets, max_adjust, CORRECTIONS
 
 
 def regression(x,order,method):
@@ -52,13 +53,11 @@ def _mi_cond(a,b,c,bins):
 
 
 def holm(p,eligible):
-    out=np.full_like(p,np.nan); ids=np.flatnonzero(eligible.ravel()); v=p.ravel(); ids=ids[np.argsort(v[ids])]
-    out.ravel()[ids]=np.minimum(1,np.maximum.accumulate((len(ids)-np.arange(len(ids)))*v[ids])) if len(ids) else []
-    return out
+    return adjust(p, eligible, 'holm')
 
-
-def marginal(x,method,*,order=1,n_surrogates=999,bins=8,seed=0,alpha=.05):
-    n,p=x.shape; rng=np.random.default_rng(seed)
+def marginal(x,method,*,order=1,n_surrogates=999,bins=8,seed=0,alpha=.05,correction='bh'):
+    n,p=x.shape
+    if correction not in CORRECTIONS: raise ValueError('invalid correction')
     if n_surrogates<1 or bins<2 or not 0<alpha<1: raise ValueError('invalid surrogate settings')
     if method=='phase_te' and order!=1: raise ValueError('phase_te uses lag 1')
     z=np.exp(1j*x); q=np.floor(((x+np.pi)%(2*np.pi))/(2*np.pi)*bins).astype(int).clip(0,bins-1)
@@ -67,14 +66,33 @@ def marginal(x,method,*,order=1,n_surrogates=999,bins=8,seed=0,alpha=.05):
         if method=='plv': return abs(np.mean(z[:,i]*np.roll(z[:,j],s).conj()))
         if method=='pli': return abs(np.mean(np.sign(np.imag(z[:,i]*np.roll(z[:,j],s).conj()))))
         return _mi_cond(q[1:,i],np.roll(q[:,j],s)[:-1],q[:-1,i],bins)
-    shifts=np.arange(1,n) if n_surrogates>=n-1 else rng.choice(np.arange(1,n),n_surrogates,replace=False)
+    shifts=circular_shifts(n,n_surrogates,seed)
+    m = p*(p-1) if method=='phase_te' else p*(p-1)//2
+    if correction=='holm' and m and 1/(len(shifts)+1) > alpha/m:
+        import warnings
+        warnings.warn(f'{method}: {len(shifts)} distinct shifts cannot reach the first Holm cutoff {alpha/m:g}; no edges can be significant', RuntimeWarning)
+    offsets = joint_offsets(n,n_surrogates,p,seed) if correction=='max-stat' else None
+    maxima = np.full(n_surrogates,-np.inf) if offsets is not None else None
     for i in range(p):
         for j in range(p):
             if i==j or (method!='phase_te' and j>i): continue
-            w=score(i,j,0); v=(1+sum(score(i,j,int(s))>=w-1e-12 for s in shifts))/(len(shifts)+1)
+            w=score(i,j,0); cache={0:w}
+            def cached(s):
+                s=int(s)
+                if s not in cache: cache[s]=score(i,j,s)
+                return cache[s]
+            v=rank_p(w,[cached(s) for s in shifts])
+            if offsets is not None:
+                relative=(offsets[:,j]-offsets[:,i])%n
+                # TE uses noncircular endpoints: shifting target changes the omitted transition.
+                if method=='phase_te':
+                    null=[_mi_cond(np.roll(q[:,i],a)[1:],np.roll(q[:,j],b)[:-1],np.roll(q[:,i],a)[:-1],bins) for a,b in zip(offsets[:,i],offsets[:,j])]
+                else:
+                    null=[cached(s) for s in relative]
+                maxima=np.maximum(maxima,null)
             W[i,j]=w; P[i,j]=v; eligible[i,j]=True
             if method!='phase_te': W[j,i]=w; P[j,i]=v
-    Q=holm(P,eligible)
+    Q=max_adjust(W,eligible,maxima) if offsets is not None else adjust(P,eligible,correction)
     if method!='phase_te': Q=np.where(eligible,Q,Q.T)
     A=(Q<=alpha).astype(int)
     return A,W,P,Q

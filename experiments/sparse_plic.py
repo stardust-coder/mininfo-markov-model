@@ -11,6 +11,8 @@ from mimm.parallel_selection import select_plic_parallel
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--estimator', choices=['dense','sparse'], default='sparse')
+    p.add_argument('--threshold', type=float, help='Optional dense aggregate weight threshold (strict >)')
     p.add_argument('--data',required=True,type=Path,help='(time, channels) .npy; radians for torus')
     p.add_argument('--output',required=True,type=Path)
     p.add_argument('--features',choices=['torus','var','phase-difference','phase-amplitude','custom'],default='var')
@@ -82,12 +84,21 @@ def main():
         if args.features=='phase-amplitude': options['phase_difference']=args.pac_phase_difference
         h=partial(h,**options)
     devices=tuple(v.strip() for v in args.devices.split(',')) if args.devices else (args.device,)
+    if args.estimator == 'dense':
+        from .dense_mimm import fit_dense
+        if len(devices) != 1 or ',' in devices[0]: p.error('Dense fitting requires exactly one device')
+        if args.resume: p.error('Dense fitting does not support resume')
+        fit_dense(args, x, h, dim, c, devices[0])
+        return
+    if args.threshold is not None: p.error('--threshold is for dense fitting only')
     N=n-2*d; B=N*(N-1)//2
     groups=group_fn(dim,d,args.group_mode); weights=np.ones(len(np.unique(groups))) if args.weights=='unit' else None
     args.output.mkdir(parents=True,exist_ok=True)
     # Do not mix stale best-model files with results from a new run.
 
     config={**vars(args),'data':str(args.data),'output':str(args.output),'alphas':str(args.alphas) if args.alphas else None,'n':n,'dim':dim,'input_dim':input_dim,'N':N,'B':B,'endpoint':'interior','loss_scale':'mean','support':'exact group zero','criterion':'plic_'+args.hac}
+    # Preserve the existing sparse checkpoint schema.
+    config.pop('estimator'); config.pop('threshold')
     config.update(output_schema_version='1.1.0',custom_h_sha256=sha256(custom_source) if custom_source else None,data_sha256=sha256(args.data),alphas_sha256=sha256(args.alphas) if args.alphas else None)
     prepare(args,config)
     # Preserve matching input metadata and optional truth for downstream analysis.

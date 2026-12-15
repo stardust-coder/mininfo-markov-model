@@ -1,0 +1,18 @@
+kind = "simulation"
+module = "experiments.reproduce_plic"
+args = ["--backend", "torch", "--save-figures", "--save-log"]
+[options]
+"--devices" = ["DEVICES", "cuda:0,cuda:1,cuda:2,cuda:3"]
+"--n" = ["N_STEPS", "1000"]
+"--outer" = ["OUTER", "100"]
+"--inner" = ["INNER", "500"]
+"--grid" = ["GRID", "512"]
+"--inner-mode" = ["INNER_MODE", "shared"]
+"--seed" = ["SEED", "42"]
+"--row-chunk" = ["ROW_CHUNK", "32768"]
+"--theta-batch" = ["THETA_BATCH", "128"]
+"--save-level" = ["SAVE_LEVEL", "full"]
+"--checkpoint-every" = ["CHECKPOINT_EVERY", "10"]
+"--output" = ["OUTPUT", "results/plic_mc"]
+[flags]
+"--quick" = ["QUICK", "0"]

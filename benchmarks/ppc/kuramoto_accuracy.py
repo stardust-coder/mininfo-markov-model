@@ -12,11 +12,14 @@ import tempfile
 import time
 
 import numpy as np
+from scipy.stats import rankdata
+from benchmarks.surrogates import CORRECTIONS
 
 METHODS = ('plv', 'pli', 'fourier_var', 'phase_dynamics', 'artg_dense',
            'artg_sparse', 'artg_dense_te', 'mimm')
-SPARSE = {'mimm', 'fourier_var', 'phase_dynamics', 'artg_sparse'}
-DENSE = {'artg_dense', 'artg_dense_te'}
+ALL_METHODS = METHODS + ('mimm_dense', 'mimm_sparse', 'artg_sparse_te', 'phase_te')
+SPARSE = {'mimm', 'mimm_sparse', 'fourier_var', 'phase_dynamics', 'artg_sparse'}
+DENSE = {'artg_dense', 'artg_dense_te', 'artg_sparse_te', 'mimm_dense'}
 METRICS = ('precision', 'recall', 'f1', 'hamming', 'specificity')
 
 
@@ -38,11 +41,33 @@ def metrics(A, truth, skeleton=False):
                 n_true=tp+fn, n_selected=tp+fp)
 
 
+def ranking_metrics(W, truth, skeleton=False):
+    W, truth = np.asarray(W,float), np.asarray(truth,bool)
+    if W.shape != truth.shape: raise ValueError('Invalid weight shape')
+    if skeleton:
+        W, truth = np.maximum(W,W.T), truth|truth.T
+        mask=np.triu(np.ones(W.shape,bool),1)
+    else:
+        mask=~np.eye(len(W),dtype=bool)
+    w,t=W[mask],truth[mask]
+    if not np.isfinite(w).all(): return {}
+    pos=int(t.sum()); neg=len(t)-pos
+    if not pos: return {}
+    ranks=rankdata(w)
+    result={}
+    if neg: result['auroc']=float((ranks[t].sum()-pos*(pos+1)/2)/(pos*neg))
+    order=np.argsort(-w); y=t[order]; scores=w[order]
+    ends=np.r_[np.flatnonzero(scores[:-1]!=scores[1:]),len(w)-1]
+    tp=np.cumsum(y)[ends]
+    result['auprc']=float(np.sum(np.diff(np.r_[0,tp])/pos*tp/(ends+1)))
+    return result
+
+
 def evaluate(out, method, truth):
     from experiments.network_support import lag_support
     with np.load(out/'best_model.npz', allow_pickle=False) as z:
         A = z['adjacency'].copy()
-        W = z['weights'].copy() if method in DENSE else None
+        W = z['weights'].copy() if 'weights' in z else None
     if not np.isin(A,[0,1]).all():
         raise ValueError('Nonbinary selected adjacency')
     result = {}
@@ -50,6 +75,9 @@ def evaluate(out, method, truth):
     modes = ('directed','skeleton') if directed else ('skeleton',)
     for mode in modes:
         result.update({f'{mode}_{k}':v for k,v in metrics(A,truth,mode=='skeleton').items()})
+    if W is not None:
+        for mode in modes:
+            result.update({f'{mode}_{k}':v for k,v in ranking_metrics(W,truth,mode=='skeleton').items()})
     candidates = []
     if method in SPARSE:
         with (out/'path.csv').open(newline='') as f:
@@ -60,7 +88,7 @@ def evaluate(out, method, truth):
             valid = z['valid'].astype(bool)
             if len(valid)!=len(records) or not np.array_equal(valid,[r['status']=='ok' for r in records]):
                 raise ValueError('Path status mismatch')
-            lag_path = z['adjacency_lag_path'] if method!='mimm' else None
+            lag_path = z['adjacency_lag_path'] if method not in ('mimm','mimm_sparse') else None
             if lag_path is not None and lag_path.shape!=(len(records),order,len(A),len(A)):
                 raise ValueError('Path support shape mismatch')
             for i,r in enumerate(records):
@@ -68,16 +96,17 @@ def evaluate(out, method, truth):
                 lag = lag_support(json.loads(r['active_groups']),len(A),order,group_mode) if lag_path is None else lag_path[i]
                 candidates.append((i,float(r['alpha']),lag.any(axis=0)))
         result.update(n_candidates=len(records),n_valid_candidates=int(valid.sum()),oracle_kind='lambda')
-    elif method in DENSE:
+    elif method in DENSE or (method in ('plv','pli','phase_te') and W is not None):
         if W.shape!=A.shape or not np.isfinite(W).all():
             raise ValueError('Invalid dense weights')
         # At strict >, zero and every distinct positive off-diagonal weight
         # enumerate every distinct support accessible with a nonnegative cutoff.
         off = ~np.eye(len(W),dtype=bool)
         cuts = np.unique(np.r_[0., W[off & (W>0)]])
+        if method not in DENSE: cuts = np.r_[np.nextafter(0.,-1.), cuts]
         candidates = [(i,float(t),W>t) for i,t in enumerate(cuts)]
         result.update(n_candidates=len(candidates),n_valid_candidates=len(candidates),oracle_kind='threshold')
-    # PLV/PLI are evaluated by their prespecified Holm test only.
+    # Marginal methods use all weight cutoffs for the oracle, not adjusted p-values.
     for mode in modes:
         if candidates:
             # On ties choose the earlier path index (larger lambda), or larger threshold.
@@ -104,7 +133,7 @@ def summarize(rows, methods, n_expected):
         good=[r for r in all_rows if r['status']=='ok']
         row=dict(method=m,n_expected=n_expected,n_attempted=len(all_rows),n_ok=len(good),n_failed=len(all_rows)-len(good))
         for mode in ('directed','skeleton'):
-            for metric in (*METRICS,'oracle_f1','oracle_gap'):
+            for metric in (*METRICS,'oracle_f1','oracle_gap','auroc','auprc'):
                 key=f'{mode}_{metric}'
                 v=np.array([r[key] for r in good if key in r],float)
                 row[key+'_mean']=float(v.mean()) if len(v) else None
@@ -134,29 +163,46 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--output',type=Path,default=Path('results/kuramoto_accuracy'))
     ap.add_argument('--n-seeds',type=int,default=30)
-    ap.add_argument('--methods',nargs='+',choices=METHODS,default=list(METHODS))
+    ap.add_argument('--methods',nargs='+',choices=ALL_METHODS,default=list(METHODS))
     ap.add_argument('--artg-threshold',type=float,default=.5)
     ap.add_argument('--te-threshold',type=float,default=.01)
+    ap.add_argument('--nodes',type=int,default=5)
+    ap.add_argument('--base-k',type=float,default=5.)
+    ap.add_argument('--burn-in',type=int,default=5000)
+    ap.add_argument('--stride',type=int,default=10)
+    ap.add_argument('--n-samples',type=int,default=2500)
+    ap.add_argument('--dt',type=float,default=.01)
+    ap.add_argument('--edge-probability',type=float,default=.2)
+    ap.add_argument('--noise-sigma',type=float,default=2.0)
+    ap.add_argument('--omega-mean',type=float,default=2*np.pi)
+    ap.add_argument('--omega-sd',type=float,default=1.)
+    ap.add_argument('--correction',choices=CORRECTIONS,default='bh')
+    ap.add_argument('--surrogate-seed',type=int,default=0)
+    ap.add_argument('--significance',type=float,default=.05)
+    ap.add_argument('--n-surrogates',type=int,default=999)
+    ap.add_argument('--mimm-threshold',type=float,default=.5)
+    ap.add_argument('--allow-repeated-graphs',action='store_true',help='Use independent seeds even if graph support repeats')
     a=ap.parse_args()
+    if a.burn_in<0 or not 0<a.significance<1 or a.n_surrogates<1 or a.nodes<2 or a.stride<1 or a.n_samples<4 or not np.isfinite([a.base_k,a.dt,a.edge_probability,a.noise_sigma,a.omega_mean,a.omega_sd,a.mimm_threshold]).all() or a.base_k<=0 or a.dt<=0 or a.noise_sigma<0 or a.omega_sd<0 or not 0<=a.edge_probability<=1 or a.mimm_threshold<0: ap.error('Invalid simulation settings')
     if a.n_seeds<1 or len(set(a.methods))!=len(a.methods) or not np.isfinite([a.artg_threshold,a.te_threshold]).all() or min(a.artg_threshold,a.te_threshold)<0:
         ap.error('Invalid settings')
     root=Path(__file__).resolve().parents[2]
     out=a.output.resolve(); out.mkdir(parents=True,exist_ok=True)
     if any(out.iterdir()): ap.error('Output directory must be empty; choose a new directory')
-    from experiments.kuramoto_sparse import simulate
-    cfg=dict(K=.9,stride=10,n_samples=2000,dt=.01,T=200.,nodes=5,directed=True,
-             edge_probability=.2,noise_kappa=300.,seeds=list(range(a.n_seeds)),methods=a.methods,
+    from experiments.kuramoto_sparse import simulate, NOISE_CORRELATION
+    cfg=dict(burn_in=a.burn_in,K=a.base_k,stride=a.stride,n_samples=a.n_samples,dt=a.dt,T=a.n_samples*a.dt*a.stride,nodes=a.nodes,directed=True,
+             edge_probability=a.edge_probability,noise_sigma=a.noise_sigma,omega_mean=a.omega_mean,omega_sd=a.omega_sd,simulator="euler_maruyama",coupling_normalization="none",noise_correlation=NOISE_CORRELATION,mimm_threshold=a.mimm_threshold,allow_repeated_graphs=a.allow_repeated_graphs,n_surrogates=a.n_surrogates,correction=a.correction,surrogate_seed=a.surrogate_seed,significance=a.significance,seeds=list(range(a.n_seeds)),methods=a.methods,
              artg_threshold=a.artg_threshold,te_threshold=a.te_threshold,
              oracle='valid lambda supports or all distinct nonnegative off-diagonal cutoff supports',
              zero_division=0,sd_ddof=1,method_configs={})
     write_config(out/'config.json',cfg)
     rows=[]; seen=set(); total=a.n_seeds*len(a.methods)
     for seed in range(a.n_seeds):
-        x,K,_,_=simulate(5,seed,True,200.,2,.01,.2,300.)
-        truth=K!=0; x=x[::10]
-        if x.shape!=(2000,5): raise ValueError(f'Unexpected data shape: {x.shape}')
+        x,K,_,_=simulate(a.nodes,seed,True,cfg['T'],a.base_k,a.dt,a.edge_probability,a.noise_sigma,a.omega_mean,a.omega_sd,burn_in=a.burn_in)
+        truth=K!=0; x=x[::a.stride]
+        if x.shape!=(a.n_samples,a.nodes): raise ValueError(f'Unexpected data shape: {x.shape}')
         key=truth.tobytes()
-        if key in seen: raise ValueError(f'Seed {seed} duplicates a previous graph; results so far are preserved')
+        if key in seen and not a.allow_repeated_graphs: raise ValueError(f'Seed {seed} duplicates a previous graph; results so far are preserved')
         seen.add(key)
         with tempfile.TemporaryDirectory(prefix='kuramoto_accuracy_') as tmp:
             tmp=Path(tmp); data=tmp/'data.npy'; np.save(data,x)
@@ -165,21 +211,24 @@ def main():
                 print(f'[{len(rows)+1}/{total}] seed={seed} method={method}',flush=True)
                 fit=tmp/method
                 env=os.environ.copy()
-                for k in ('ARTG_THRESHOLD','TE_THRESHOLD','TEST_DATA','TE_GAP','ARTG_FORM','DEVICE','DEVICES','GROUP_MODE','GROUP_WEIGHTS','GROUP_WEIGHT','ORDER','FEATURES','PAC_PHASE_DIFFERENCE','TARGET_MULTIPLIER','SOURCE_MULTIPLIER','SEED'):
+                for k in ('ARTG_THRESHOLD','TE_THRESHOLD','TEST_DATA','TE_GAP','ARTG_FORM','DEVICE','DEVICES','GROUP_MODE','GROUP_WEIGHTS','GROUP_WEIGHT','ORDER','FEATURES','PAC_PHASE_DIFFERENCE','ESTIMATOR','TARGET_MULTIPLIER','SOURCE_MULTIPLIER','SEED'):
                     env.pop(k,None)
-                env.update(PYTHON=sys.executable,OUTPUT=str(fit),SAVE_FIGURES='0',SAVE_LEVEL='standard',CHECKPOINT_EVERY='0',ORDER='1',PYTHONUNBUFFERED='1')
+                env.update(PYTHON=sys.executable,OUTPUT=str(fit),SAVE_FIGURES='0',SAVE_LEVEL='standard',CHECKPOINT_EVERY='0',ORDER='1',PYTHONUNBUFFERED='1',N_SURROGATES=str(a.n_surrogates),SEED=str(a.surrogate_seed),SIGNIFICANCE=str(a.significance),CORRECTION=a.correction)
                 # Use the package GPU defaults unless explicitly overridden by this experiment.
                 devices=os.environ.get('DEVICES')
-                if devices and (method=='mimm' or method.startswith('artg_')): env['DEVICES']=devices
-                if method=='mimm':
+                if devices and (method in ('mimm','mimm_sparse') or method.startswith('artg_')): env['DEVICES']=devices
+                if method in ('mimm','mimm_sparse'):
                     env['FEATURES']='phase-difference'; script='scripts/run_sparse.sh'
+                elif method=='mimm_dense':
+                    env.update(FEATURES='phase-difference',ESTIMATOR='dense',DEVICE=os.environ.get('MIMM_DENSE_DEVICE','cpu'))
+                    script='scripts/run_mimm.sh'
                 else:
-                    env.update(METHOD=method,ARTG_FORM='difference'); script='benchmarks/ppc/run_ppc.sh'
+                    env.update(METHOD=method,ARTG_FORM='difference'); script='scripts/run_ppc.sh'
                     if method=='artg_dense': env['ARTG_THRESHOLD']=str(a.artg_threshold)
-                    if method=='artg_dense_te': env['TE_THRESHOLD']=str(a.te_threshold)
+                    if method in ('artg_dense_te','artg_sparse_te'): env['TE_THRESHOLD']=str(a.te_threshold)
                 row=dict(seed=seed,method=method,graph_id=hashlib.sha256(key).hexdigest(),n_true_directed=int((truth&~np.eye(len(K),dtype=bool)).sum()))
                 try:
-                    subprocess.run(['bash',script,str(data)],cwd=root,env=env,check=True)
+                    subprocess.run(['bash',script,str(data),*(['--threshold',str(a.mimm_threshold)] if method=='mimm_dense' else [])],cwd=root,env=env,check=True)
                     row.update(evaluate(fit,method,truth))
                     if method not in cfg['method_configs']:
                         actual=json.loads((fit/'config.json').read_text())

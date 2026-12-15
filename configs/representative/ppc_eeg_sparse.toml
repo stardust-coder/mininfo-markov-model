@@ -1,0 +1,20 @@
+kind = "representative_eeg"
+methods = ["mimm_sparse"]
+output = "results/representative/ppc_eeg_sparse"
+band = "all"
+[data]
+data_dir = "../data/Sedation-RestingState"
+patient = 2
+state = "000"
+trial = 0
+n_epochs = 1
+dim = 19
+mode = "phase-phase"
+stride = 1
+edge_seconds = 0
+[bands.alpha]
+phase_band = [8, 13]
+[bands.beta]
+phase_band = [13, 30]
+[bands.gamma]
+phase_band = [30, 45]

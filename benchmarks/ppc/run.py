@@ -2,6 +2,7 @@
 import argparse, hashlib, json
 from pathlib import Path
 import numpy as np
+from benchmarks.surrogates import CORRECTIONS
 from .baselines import regression,marginal
 from .selection import select
 
@@ -15,6 +16,7 @@ def main():
     ap.add_argument('--l2',type=float,default=1e-5); ap.add_argument('--refit-ridge',type=float,default=0.)
     ap.add_argument('--tol',type=float,default=1e-6); ap.add_argument('--relative-tol',type=float,default=1e-3)
     ap.add_argument('--refit-tol',type=float,default=1e-7); ap.add_argument('--max-iter',type=int,default=5000); ap.add_argument('--refit-max-iter',type=int,default=2000)
+    ap.add_argument('--correction', choices=CORRECTIONS, default='bh')
     ap.add_argument('--n-surrogates',type=int,default=999); ap.add_argument('--bins',type=int,default=8); ap.add_argument('--seed',type=int,default=0); ap.add_argument('--significance',type=float,default=.05)
     dev=ap.add_mutually_exclusive_group(); dev.add_argument('--device'); dev.add_argument('--devices');
     ap.add_argument('--group-mode',choices=('edge','edge-lag'),default='edge'); ap.add_argument('--weights',choices=('unit','sqrt-size'),default='unit'); ap.add_argument('--artg-solver',choices=('newton','fista'),default='newton')
@@ -120,10 +122,12 @@ def main():
         extra=dict(theta=T[best],theta_refit=Tr[best],intercept=B[best,:,:offset],intercept_refit=R[best,:,:offset],adjacency_lag=A_lag[best].astype(int),weights_lag=np.linalg.norm(T[best],axis=-1),weights_refit_lag=np.linalg.norm(Tr[best],axis=-1),alpha=alphas[best],aic=rows[best]['aic'],criterion='aic' if a.refit_ridge==0 else 'aic_ridge_approx',order=a.order,group_mode=a.group_mode,group_weights=a.weights)
         summary=dict(best=rows[best],alpha_max=amax,n_candidates=len(rows),n_valid=sum(r['status']=='ok' for r in rows),criterion=str(extra['criterion']))
     else:
-        A,W,P,Q=marginal(x,a.method,order=a.order,n_surrogates=a.n_surrogates,bins=a.bins,seed=a.seed,alpha=a.significance)
+        A,W,P,Q=marginal(x,a.method,order=a.order,n_surrogates=a.n_surrogates,bins=a.bins,seed=a.seed,alpha=a.significance,correction=a.correction)
         clear_path()
-        Wr=None; extra=dict(pvalues=P,pvalues_adjusted=Q,criterion='holm_circular_shift')
-        summary=dict(criterion='holm_circular_shift')
+        Wr=None; extra=dict(pvalues=P,pvalues_adjusted=Q,criterion=a.correction+'_circular_shift')
+        summary=dict(criterion=a.correction+'_circular_shift')
+        config.update(effective_surrogates=min(a.n_surrogates,n-1),
+                      joint_surrogates=a.n_surrogates if a.correction=='max-stat' else None)
     summary.update(method=a.method,n_edges=int(A.sum()),n_cross_channel_edges=int(A.sum()-np.trace(A)),directed=a.method not in ('plv','pli'),n_undirected_edges=int(A.sum()//2) if a.method in ('plv','pli') else None)
     np.savez_compressed(out/'best_model.npz',adjacency=A,weights=W,**({'weights_refit':Wr} if Wr is not None else {}),**extra)
     (out/'config.json').write_text(json.dumps(config,indent=2)); (out/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False))

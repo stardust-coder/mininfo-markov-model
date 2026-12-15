@@ -1,0 +1,4 @@
+kind = "simulation"
+module = "experiments.graph_analysis"
+requires_input = true
+threads = false

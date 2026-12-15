@@ -1,0 +1,7 @@
+kind = "simulation"
+module = "experiments.hac_comparison"
+requires_input = true
+[options]
+"--output" = ["OUTPUT", "@input/hac_comparison"]
+"--bandwidths" = ["BANDWIDTHS", "0,2,4,6,8,10,15,20,30,40,50,75,100"]
+"--kernels" = ["KERNELS", "bartlett,parzen,qs,flat-top,truncated"]

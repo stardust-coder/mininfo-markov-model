@@ -4,17 +4,17 @@ import sys
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from examples.common import save_data
-from experiments.kuramoto_sparse import simulate
+from experiments.kuramoto_sparse import simulate, NOISE_CORRELATION
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--nodes',type=int,default=5); p.add_argument('--seed',type=int,default=42); p.add_argument('--directed',action='store_true'); p.add_argument('--T',type=float,default=150); p.add_argument('--dt',type=float,default=.01); p.add_argument('--base-k',type=float,default=3); p.add_argument('--edge-probability',type=float,default=.2); p.add_argument('--noise-kappa',type=float,default=300); p.add_argument('--burn-in',type=int,default=0); p.add_argument('--stride',type=int,default=10); p.add_argument('--output',type=Path,default=Path('data.npy')); a=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--nodes',type=int,default=5); p.add_argument('--seed',type=int,default=42); p.add_argument('--directed',action='store_true'); p.add_argument('--T',type=float,default=250); p.add_argument('--dt',type=float,default=.01); p.add_argument('--base-k',type=float,default=5.); p.add_argument('--edge-probability',type=float,default=.2); p.add_argument('--noise-sigma',type=float,default=2.0); p.add_argument('--omega-mean',type=float,default=2*np.pi); p.add_argument('--omega-sd',type=float,default=1.); p.add_argument('--burn-in',type=int,default=5000); p.add_argument('--stride',type=int,default=10); p.add_argument('--output',type=Path,default=Path('data.npy')); a=p.parse_args()
     if a.burn_in<0 or a.stride<1: p.error('Invalid burn-in or stride')
-    x,K,omega,_=simulate(a.nodes,a.seed,a.directed,a.T,a.base_k,a.dt,a.edge_probability,a.noise_kappa); x=x[a.burn_in::a.stride]
+    x,K,omega,_=simulate(a.nodes,a.seed,a.directed,a.T,a.base_k,a.dt,a.edge_probability,a.noise_sigma,a.omega_mean,a.omega_sd,burn_in=a.burn_in); x=x[::a.stride]
     if len(x)<4: p.error('Too few observations')
     # Use the same naming convention as save_data for nonstandard output names.
     prefix='' if a.output.name=='data.npy' else a.output.stem+'_'
     k_name=prefix+'K_true.npy'; omega_name=prefix+'omega_true.npy'
-    save_data(x,dict(dataset='kuramoto',features='phase-difference',sampling_interval=a.dt*a.stride,channel_names=[str(i) for i in range(a.nodes)],K_true=k_name,omega_true=omega_name,matrix_orientation='target x source',**vars(a)),(K!=0).astype(int),a.output)
+    save_data(x,dict(dataset='kuramoto',simulator='euler_maruyama',coupling_normalization='none',noise_correlation=NOISE_CORRELATION,features='phase-difference',sampling_interval=a.dt*a.stride,channel_names=[str(i) for i in range(a.nodes)],K_true=k_name,omega_true=omega_name,matrix_orientation='target x source',**vars(a)),(K!=0).astype(int),a.output)
     np.save(a.output.parent/k_name,K)
     np.save(a.output.parent/omega_name,omega)
     save_truth_figures(a.output.parent/'figures',K,prefix)
