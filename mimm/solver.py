@@ -2,6 +2,7 @@ import numpy as np
 from scipy.optimize import OptimizeResult
 from .objective import _design, _smooth, _kkt, group_penalty, group_prox
 from .groups import _groups
+from .ridge import ridge_vector
 
 def solve_group_ple(D, alpha, groups=None, weights=None, *, l2=0., x0=None,
                     max_iter=5000, tol=1e-7):
@@ -10,7 +11,8 @@ def solve_group_ple(D, alpha, groups=None, weights=None, *, l2=0., x0=None,
     + l2/2*norm(theta)^2. Groups are disjoint integer labels.
     """
     D = _design(D)
-    if not np.isfinite([alpha,l2,tol]).all() or min(alpha,l2)<0 or tol<=0 or max_iter<1:
+    l2 = ridge_vector(l2, D.shape[1])
+    if not np.isfinite([alpha,tol]).all() or alpha<0 or tol<=0 or max_iter<1:
         raise ValueError('Invalid optimization parameters')
     k = D.shape[1]
     ids, idx, w = _groups(k, groups, weights)
@@ -23,7 +25,7 @@ def solve_group_ple(D, alpha, groups=None, weights=None, *, l2=0., x0=None,
     def prox(v,L):
         return group_prox(v,idx,a/L)
     # Initial curvature estimate; backtracking enforces the local majorizer.
-    L = max(float(np.max(np.mean(D*D,axis=0))/4+l2),1e-12)
+    L = max(float(np.max(np.mean(D*D,axis=0))/4+np.max(l2)),1e-12)
     f,g = _smooth(D,x,l2)
     obj = f+penalty(x)
     history = [obj]

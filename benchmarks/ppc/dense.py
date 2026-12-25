@@ -4,6 +4,7 @@ from .selection import refit
 
 
 def fit_dense(funs,size,nobs,ridge,tol,max_iter):
+    if ridge!=0: raise ValueError("AR-TG ridge is disabled")
     from .devices import target_map
     B=[]; residual=[]
     fits=target_map(funs,lambda i: refit(funs[i],np.zeros(size),np.ones(size,dtype=bool),ridge,tol,max_iter))

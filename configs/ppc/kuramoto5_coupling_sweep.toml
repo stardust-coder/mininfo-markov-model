@@ -5,7 +5,8 @@ kind = "ppc_kuramoto"
 
 [data]
 base_k = ["1", "2.5", "5", "7.5", "10"]
-strides = [10]
+strides = [1, 5, 10]
+n_seeds = 30
 n_samples = 2500
 dt = 0.01
 burn_in = 5000
@@ -14,6 +15,7 @@ seed = 42
 directed = true
 edge_probability = 0.2
 noise_sigma = 2.0
+noise_correlation = 0.0
 omega_mean = 6.283185307179586
 omega_sd = 1.0
 
@@ -28,3 +30,7 @@ n_surrogates = 999
 seed = 0
 alpha = 0.05
 correction = "bh"
+
+[artg_sparse]
+criterion = "tic_hac"
+# hac_lag = 8  # omit for automatic Bartlett bandwidth

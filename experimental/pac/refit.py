@@ -2,13 +2,15 @@
 import numpy as np
 import torch
 from scipy.optimize import OptimizeResult
+from mimm.ridge import ridge_vector
 
 
 @torch.no_grad()
 def fit_refit(D, *, l2, x0, max_iter=2000, tol=1e-7,
               record_history=False, progress=None):
+    l2 = D.tensor(ridge_vector(l2,D.k))
     x = D.tensor(np.asarray(x0, dtype=float)).clone()
-    if x.shape != (D.k,) or not torch.isfinite(x).all() or l2 < 0 or tol <= 0 or max_iter < 1:
+    if x.shape != (D.k,) or not torch.isfinite(x).all() or tol <= 0 or max_iter < 1:
         raise ValueError('Invalid Newton refit settings')
     f, g = D.smooth(x, l2)
     residual = lambda v: float(v.abs().max()) if v.numel() else 0.

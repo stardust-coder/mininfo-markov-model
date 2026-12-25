@@ -4,14 +4,10 @@ from .artg import design, objective
 from benchmarks.surrogates import adjust, circular_shifts, rank_p, joint_offsets, max_adjust, CORRECTIONS
 
 
-def regression(x,order,method):
+def _regression_pairs(x,order,method):
     n,p=x.shape
-    if method=='artg':
-        D=design(x,order); y=np.stack([np.cos(x[order:]),np.sin(x[order:])],-1)
-        return [objective(D,y[:,j]) for j in range(p)],2,2,None
     past=np.stack([x[order-l:n-l] for l in range(1,order+1)],2)
     F=np.stack([np.cos(past),np.sin(past)],-1)
-    funs=[]
     if method=='fourier_var':
         offset,components=2,4
         # two output coordinates per source/lag, coefficient order output then input
@@ -29,6 +25,22 @@ def regression(x,order,method):
             D=np.column_stack([np.ones(n-1),F.reshape(n-1,-1)])[:,None,:]
             y=np.angle(np.exp(1j*(x[1:,j]-x[:-1,j])))[:,None]
             pairs.append((D,y))
+    return pairs,offset,components
+
+
+def regression(x,order,method):
+    from experiments.trial_data import trials, lag_targets, ic_warning
+    blocks=trials(x,order+1)
+    p=blocks.shape[-1]
+    if method=='artg':
+        D=design(x,order); target=lag_targets(x,order)
+        y=np.stack([np.cos(target),np.sin(target)],-1)
+        return [objective(D,y[:,j]) for j in range(p)],2,2,None
+    if method not in ('fourier_var','phase_dynamics'): raise ValueError('unknown regression method')
+    per_trial=[_regression_pairs(r,order,method) for r in blocks]
+    _,offset,components=per_trial[0]
+    pairs=[(np.concatenate([r[0][j][0] for r in per_trial],axis=0),
+            np.concatenate([r[0][j][1] for r in per_trial],axis=0)) for j in range(p)]
     def make(D,y):
         def fun(b):
             e=D@b-y
@@ -56,6 +68,10 @@ def holm(p,eligible):
     return adjust(p, eligible, 'holm')
 
 def marginal(x,method,*,order=1,n_surrogates=999,bins=8,seed=0,alpha=.05,correction='bh'):
+    from experiments.trial_data import series
+    x=series(x,2)
+    if x.ndim==3:
+        return marginal_trials(x,method,order=order,n_surrogates=n_surrogates,bins=bins,seed=seed,alpha=alpha,correction=correction)
     n,p=x.shape
     if correction not in CORRECTIONS: raise ValueError('invalid correction')
     if n_surrogates<1 or bins<2 or not 0<alpha<1: raise ValueError('invalid surrogate settings')
@@ -96,3 +112,46 @@ def marginal(x,method,*,order=1,n_surrogates=999,bins=8,seed=0,alpha=.05,correct
     if method!='phase_te': Q=np.where(eligible,Q,Q.T)
     A=(Q<=alpha).astype(int)
     return A,W,P,Q
+
+
+def marginal_trials(x,method,*,order=1,n_surrogates=999,bins=8,seed=0,alpha=.05,correction='bh'):
+    """Pool statistics, but draw each circular shift within its own trial."""
+    if method not in ('plv','pli','phase_te') or correction not in CORRECTIONS:
+        raise ValueError('invalid method or correction')
+    if n_surrogates<1 or bins<2 or not 0<alpha<1 or (method=='phase_te' and order!=1):
+        raise ValueError('invalid surrogate settings')
+    r,n,p=x.shape
+    rng=np.random.default_rng(seed)
+    shifts=rng.integers(0,n,size=(n_surrogates,r))
+    offsets=rng.integers(0,n,size=(n_surrogates,r,p)) if correction=='max-stat' else None
+    z=np.exp(1j*x)
+    q=np.floor(((x+np.pi)%(2*np.pi))/(2*np.pi)*bins).astype(int).clip(0,bins-1)
+    W=np.zeros((p,p)); P=np.full((p,p),np.nan); eligible=np.zeros((p,p),bool)
+    maxima=np.full(n_surrogates,-np.inf) if offsets is not None else None
+    zero=np.zeros(r,dtype=int)
+    def score(i,j,target_shift,source_shift):
+        if method=='phase_te':
+            a=np.stack([np.roll(v[:,i],int(s)) for v,s in zip(q,target_shift)])
+            b=np.stack([np.roll(v[:,j],int(s)) for v,s in zip(q,source_shift)])
+            return _mi_cond(a[:,1:].ravel(),b[:,:-1].ravel(),a[:,:-1].ravel(),bins)
+        # Roll only the relative source; absolute circular shifts leave
+        # contemporaneous within-trial sums unchanged.
+        v=np.stack([z[k,:,i]*np.roll(z[k,:,j],int(s)).conj()
+                    for k,s in enumerate(source_shift-target_shift)])
+        return float(abs(np.mean(v if method=='plv' else np.sign(v.imag))))
+    m=p*(p-1) if method=='phase_te' else p*(p-1)//2
+    if correction=='holm' and m and 1/(n_surrogates+1)>alpha/m:
+        import warnings
+        warnings.warn(f'{method}: surrogate count cannot reach the first Holm cutoff; no edges can be significant', RuntimeWarning)
+    for i in range(p):
+        for j in range(p):
+            if i==j or (method!='phase_te' and j>i): continue
+            w=score(i,j,zero,zero)
+            null=[score(i,j,zero,s) for s in shifts]
+            W[i,j]=w; P[i,j]=rank_p(w,null); eligible[i,j]=True
+            if offsets is not None:
+                maxima=np.maximum(maxima,[score(i,j,s[:,i],s[:,j]) for s in offsets])
+            if method!='phase_te': W[j,i]=w; P[j,i]=P[i,j]
+    Q=max_adjust(W,eligible,maxima) if offsets is not None else adjust(P,eligible,correction)
+    if method!='phase_te': Q=np.where(eligible,Q,Q.T)
+    return (Q<=alpha).astype(int),W,P,Q

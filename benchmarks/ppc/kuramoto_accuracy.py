@@ -23,22 +23,7 @@ DENSE = {'artg_dense', 'artg_dense_te', 'artg_sparse_te', 'mimm_dense'}
 METRICS = ('precision', 'recall', 'f1', 'hamming', 'specificity')
 
 
-def metrics(A, truth, skeleton=False):
-    A, truth = np.asarray(A, bool), np.asarray(truth, bool)
-    if A.shape != truth.shape or A.ndim != 2 or A.shape[0] != A.shape[1]:
-        raise ValueError('Invalid adjacency shape')
-    if skeleton:
-        A, truth = A | A.T, truth | truth.T
-        mask = np.triu(np.ones(A.shape, bool), 1)
-    else:
-        mask = ~np.eye(len(A), dtype=bool)
-    a, t = A[mask], truth[mask]
-    tp, fp, fn, tn = map(int, ((a&t).sum(), (a&~t).sum(), (~a&t).sum(), (~a&~t).sum()))
-    ratio = lambda x, y: x/y if y else 0.
-    return dict(precision=ratio(tp,tp+fp), recall=ratio(tp,tp+fn),
-                f1=ratio(2*tp,2*tp+fp+fn), hamming=fp+fn,
-                specificity=ratio(tn,tn+fp), tp=tp, fp=fp, fn=fn, tn=tn,
-                n_true=tp+fn, n_selected=tp+fp)
+from experiments.kuramoto_metrics import metrics
 
 
 def ranking_metrics(W, truth, skeleton=False):
@@ -136,9 +121,11 @@ def summarize(rows, methods, n_expected):
             for metric in (*METRICS,'oracle_f1','oracle_gap','auroc','auprc'):
                 key=f'{mode}_{metric}'
                 v=np.array([r[key] for r in good if key in r],float)
+                v=v[np.isfinite(v)]
                 row[key+'_mean']=float(v.mean()) if len(v) else None
                 row[key+'_sd']=float(v.std(ddof=1)) if len(v)>1 else None
                 row[key+'_count']=len(v)
+                row[key+'_se']=row[key+'_sd']/np.sqrt(len(v)) if len(v)>1 else None
         summary.append(row)
     return summary
 
@@ -151,8 +138,9 @@ def write_config(path, cfg):
 
 def print_summary(summary):
     def fmt(row, key):
-        m, sd = row[key+'_mean'], row[key+'_sd']
-        return 'N/A' if m is None else f'{m:.4f} ± {sd:.4f}' if sd is not None else f'{m:.4f}'
+        m, se = row[key+'_mean'], row[key+'_se']
+        return 'N/A' if m is None else f'{m:.4f} ± {se:.4f}' if se is not None else f'{m:.4f} ± N/A'
+    print('Mean ± SE (metric-specific finite successful trials)')
     print(f"{'method':<20} {'OK':>7} {'Directed F1':>18} {'Oracle directed':>18} {'Skeleton F1':>18} {'Oracle skeleton':>18}")
     for row in summary:
         print(f"{row['method']:<20} {str(row['n_ok'])+'/'+str(row['n_expected']):>7} " +
@@ -174,6 +162,8 @@ def main():
     ap.add_argument('--dt',type=float,default=.01)
     ap.add_argument('--edge-probability',type=float,default=.2)
     ap.add_argument('--noise-sigma',type=float,default=2.0)
+    ap.add_argument('--noise-correlation',type=float,default=0.)
+    ap.add_argument('--resume',action='store_true')
     ap.add_argument('--omega-mean',type=float,default=2*np.pi)
     ap.add_argument('--omega-sd',type=float,default=1.)
     ap.add_argument('--correction',choices=CORRECTIONS,default='bh')
@@ -188,17 +178,32 @@ def main():
         ap.error('Invalid settings')
     root=Path(__file__).resolve().parents[2]
     out=a.output.resolve(); out.mkdir(parents=True,exist_ok=True)
-    if any(out.iterdir()): ap.error('Output directory must be empty; choose a new directory')
-    from experiments.kuramoto_sparse import simulate, NOISE_CORRELATION
+    if not 0 <= a.noise_correlation <= 1: ap.error('noise correlation must be in [0,1]')
+    from benchmarks.ppc.kuramoto_resume import output_lock
+    with output_lock(out):
+        run_trials(a, root, out)
+
+
+def run_trials(a, root, out):
+    from benchmarks.ppc.kuramoto_resume import restore, replace_row
+    from experiments.kuramoto_sparse import simulate
     cfg=dict(burn_in=a.burn_in,K=a.base_k,stride=a.stride,n_samples=a.n_samples,dt=a.dt,T=a.n_samples*a.dt*a.stride,nodes=a.nodes,directed=True,
-             edge_probability=a.edge_probability,noise_sigma=a.noise_sigma,omega_mean=a.omega_mean,omega_sd=a.omega_sd,simulator="euler_maruyama",coupling_normalization="none",noise_correlation=NOISE_CORRELATION,mimm_threshold=a.mimm_threshold,allow_repeated_graphs=a.allow_repeated_graphs,n_surrogates=a.n_surrogates,correction=a.correction,surrogate_seed=a.surrogate_seed,significance=a.significance,seeds=list(range(a.n_seeds)),methods=a.methods,
+             edge_probability=a.edge_probability,noise_sigma=a.noise_sigma,omega_mean=a.omega_mean,omega_sd=a.omega_sd,simulator="euler_maruyama",coupling_normalization="none",noise_correlation=a.noise_correlation,mimm_threshold=a.mimm_threshold,allow_repeated_graphs=a.allow_repeated_graphs,n_surrogates=a.n_surrogates,correction=a.correction,surrogate_seed=a.surrogate_seed,significance=a.significance,seeds=list(range(a.n_seeds)),methods=a.methods,
              artg_threshold=a.artg_threshold,te_threshold=a.te_threshold,
              oracle='valid lambda supports or all distinct nonnegative off-diagonal cutoff supports',
-             zero_division=0,sd_ddof=1,method_configs={})
+             zero_division=0,sd_ddof=1,fit_policy='mimm_diagonal_ridge_v2',method_configs={})
+    if any(m in ('mimm','mimm_sparse') for m in a.methods):
+        cfg['mimm_ridge'] = {k: float(os.environ.get(k) or v) for k,v in
+                             [('SELF_RIDGE',5e-3),('OTHER_RIDGE',5e-7),('MIMM_REFIT_RIDGE',5e-5)]}
+    if 'artg_sparse' in a.methods:
+        cfg['artg_criterion'] = os.environ.get('ARTG_CRITERION') or 'aic'
+        cfg['artg_hac_lag'] = os.environ.get('ARTG_HAC_LAG') or None
+    rows=restore(out,cfg,a.resume)
     write_config(out/'config.json',cfg)
-    rows=[]; seen=set(); total=a.n_seeds*len(a.methods)
+    seen=set(); total=a.n_seeds*len(a.methods)
+    done={(r['seed'],r['method']):r for r in rows if r['status']=='ok'}
     for seed in range(a.n_seeds):
-        x,K,_,_=simulate(a.nodes,seed,True,cfg['T'],a.base_k,a.dt,a.edge_probability,a.noise_sigma,a.omega_mean,a.omega_sd,burn_in=a.burn_in)
+        x,K,_,_=simulate(a.nodes,seed,True,cfg['T'],a.base_k,a.dt,a.edge_probability,a.noise_sigma,a.omega_mean,a.omega_sd,burn_in=a.burn_in,noise_correlation=a.noise_correlation)
         truth=K!=0; x=x[::a.stride]
         if x.shape!=(a.n_samples,a.nodes): raise ValueError(f'Unexpected data shape: {x.shape}')
         key=truth.tobytes()
@@ -207,6 +212,11 @@ def main():
         with tempfile.TemporaryDirectory(prefix='kuramoto_accuracy_') as tmp:
             tmp=Path(tmp); data=tmp/'data.npy'; np.save(data,x)
             for method in a.methods:
+                if (seed,method) in done:
+                    if done[seed,method]['graph_id'] != hashlib.sha256(key).hexdigest():
+                        raise ValueError('Checkpoint graph differs from regenerated graph')
+                    print(f'SKIP seed={seed} method={method}',flush=True)
+                    continue
                 start=time.monotonic()
                 print(f'[{len(rows)+1}/{total}] seed={seed} method={method}',flush=True)
                 fit=tmp/method
@@ -239,14 +249,15 @@ def main():
                     row['status']='ok'
                 except (subprocess.CalledProcessError,OSError,ValueError,KeyError) as e:
                     row.update(status='failed',error=str(e)); print(f'FAILED: {e}',file=sys.stderr,flush=True)
-                row['seconds']=time.monotonic()-start; rows.append(row)
+                row['seconds']=time.monotonic()-start; replace_row(rows,row)
                 write_csv(out/'per_seed.csv',rows)
                 write_csv(out/'summary.csv',summarize(rows,a.methods,a.n_seeds))
                 # Remove this method's intermediate coefficients and path immediately.
                 if fit.exists(): shutil.rmtree(fit)
+    write_csv(out/'summary.csv',summarize(rows,a.methods,a.n_seeds))
     print_summary(summarize(rows,a.methods,a.n_seeds))
     print(f'Unique graphs: {len(seen)}/{a.n_seeds}; summaries: {out}',flush=True)
-    if any(r['status']!='ok' for r in rows): raise SystemExit(1)
+    if any(r['status']!='ok' for r in rows): raise SystemExit(3)
 
 
 if __name__=='__main__': main()

@@ -25,6 +25,13 @@ def statistic(x,h,d,times):
 def build_design(x,h,order,*,max_pairs=None,seed=0,backend='auto',pairs=None,endpoint='interior',chunk_size=256):
     x=np.asarray(x,float)
     if x.ndim==1: x=x[:,None]
+    if x.ndim==3:
+        if not len(x): raise ValueError('No trials')
+        if len(x)==1:
+            return build_design(x[0],h,order,max_pairs=max_pairs,seed=seed,backend=backend,pairs=pairs,endpoint=endpoint,chunk_size=chunk_size)
+        if pairs is not None: raise ValueError('Explicit pairs must be specified separately per trial')
+        # max_pairs, if requested, is a per-trial limit.
+        return np.concatenate([build_design(r,h,order,max_pairs=max_pairs,seed=seed+i,backend=backend,endpoint=endpoint,chunk_size=chunk_size) for i,r in enumerate(x)],axis=0)
     if x.ndim!=2 or not x.shape[1] or not np.isfinite(x).all(): raise ValueError('Invalid data')
     if not isinstance(order,(int,np.integer)) or order<1: raise ValueError('Invalid order')
     if endpoint not in ('interior','official'): raise ValueError('Invalid endpoint')

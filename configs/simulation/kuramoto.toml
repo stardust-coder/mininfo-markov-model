@@ -9,6 +9,7 @@ sparse = true
 "--base-k" = ["BASE_K", "5.0"]
 "--edge-probability" = ["EDGE_PROBABILITY", "0.2"]
 "--noise-sigma" = ["NOISE_SIGMA", "2.0"]
+"--noise-correlation" = ["NOISE_CORRELATION", "0.0"]
 "--omega-mean" = ["OMEGA_MEAN", "6.283185307179586"]
 "--omega-sd" = ["OMEGA_SD", "1.0"]
 "--burn-in" = ["BURN_IN", "5000"]

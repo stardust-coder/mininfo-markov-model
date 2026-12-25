@@ -1,3 +1,4 @@
+# Disabled by the runner while MIMM ridge regularization is removed.
 kind = "ridge"
 model = 2
 devices = ["cuda:0", "cuda:1", "cuda:2", "cuda:3"]

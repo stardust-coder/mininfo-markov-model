@@ -70,8 +70,13 @@ def fit_path(fun,b,alpha,ridge,offset,groups,tol,max_iter,weights=None):
     return b,err,False,max_iter
 
 
-def select(funs,p,order,components,offset,groups,nobs,*,n_alphas=81,alpha_min_ratio=1e-8,l2=1e-5,refit_ridge=0.,tol=1e-6,relative_tol=1e-3,refit_tol=1e-7,max_iter=5000,refit_max_iter=2000,criterion=None,progress=False,weight_mode="unit"):
+def select(funs,p,order,components,offset,groups,nobs,*,n_alphas=81,alpha_min_ratio=1e-8,l2=0.,refit_ridge=0.,tol=1e-6,relative_tol=1e-3,refit_tol=1e-7,max_iter=5000,refit_max_iter=2000,criterion=None,progress=False,weight_mode="unit", complexity=None, score_name='aic'):
+    if any(getattr(f,"is_artg",False) for f in funs) and (l2!=0 or refit_ridge!=0):
+        raise ValueError("AR-TG ridge is disabled")
     from .devices import target_map
+    if complexity is not None and refit_ridge != 0:
+        raise ValueError('TIC requires unpenalized refit')
+    complexity_cache = {}
     weights=[group_weights(gs,weight_mode) for gs in groups]
     size=offset+p*order*components
     base=[]
@@ -113,11 +118,19 @@ def select(funs,p,order,components,offset,groups,nobs,*,n_alphas=81,alpha_min_ra
                 if criterion is not None: ll,k=criterion(R,mask)
                 score=-2*ll+2*k
                 row['n_parameters']=k
-                if np.isfinite(score):
-                    row.update(loglik=float(ll),aic=float(score))
-                    if best is None or score<rows[best]['aic']: best=index
-                else: row['status']='refit_failed'
-        if progress: print(f"  {row['status']} edges={row['n_edges']} iterations={row['path_iterations']} KKT={row['path_kkt']:.3g} AIC={row.get('aic',float('nan')):.8g}",flush=True)
+                try:
+                    if complexity is not None and key not in complexity_cache:
+                        complexity_cache[key] = complexity(R, mask)
+                    df = k if complexity is None else complexity_cache[key]
+                    score = -2*ll+2*df
+                    if np.isfinite(score):
+                        row.update(loglik=float(ll),aic=float(-2*ll+2*k),effective_df=float(df),criterion_score=float(score))
+                        row[score_name] = float(score)
+                        if best is None or score<rows[best]['criterion_score']: best=index
+                    else: row['status']='refit_failed'
+                except np.linalg.LinAlgError:
+                    row['status']='criterion_failed'
+        if progress: print(f"  {row['status']} edges={row['n_edges']} iterations={row['path_iterations']} KKT={row['path_kkt']:.3g} {score_name.upper()}={row.get('criterion_score',float('nan')):.8g}",flush=True)
         rows.append(row); paths.append(B.copy()); refits.append(R.copy()); masks.append(mask.copy())
     if best is None: raise RuntimeError('No converged candidate')
     return alphas,amax,rows,np.array(paths),np.array(refits),np.array(masks),best

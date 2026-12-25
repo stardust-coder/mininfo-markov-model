@@ -8,8 +8,8 @@ def save_data(x, info, truth=None, output=Path('data.npy')):
     output=Path(output)
     if output.suffix != ".npy": raise ValueError("Output must end in .npy")
     x=np.asarray(x)
-    if x.ndim!=2 or not np.isfinite(x).all() or min(x.shape)<1:
-        raise ValueError('Expected finite (time, features) matrix')
+    if x.ndim not in (2,3) or not np.isfinite(x).all() or min(x.shape)<1:
+        raise ValueError('Expected finite (time, features) or (series, time, features) array')
     output.parent.mkdir(parents=True,exist_ok=True)
     np.save(output,x)
     info={**info,'shape':list(x.shape),'data_sha256':hashlib.sha256(output.read_bytes()).hexdigest()}

@@ -4,6 +4,10 @@ from scipy.special import i0e, i1e
 
 
 def design(x, order, form="difference"):
+    from experiments.trial_data import series
+    x=series(x,order+1)
+    if x.ndim==3:
+        return np.concatenate([design(r,order,form) for r in x],axis=0)
     n,p=x.shape
     past=np.stack([x[order-l:n-l] for l in range(1,order+1)],axis=2)
     # (time, source, lag, natural coordinate, coefficient)
@@ -31,4 +35,5 @@ def objective(D, y):
         ratio=np.divide(i1e(k),i0e(k)*k,out=np.full_like(k,.5),where=k>1e-10)
         grad=np.einsum('nti,nt->i',D,eta*ratio[:,None]-y)/len(y)
         return float(loss),grad
+    fun.is_artg=True
     return fun

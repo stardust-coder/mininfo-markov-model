@@ -12,5 +12,6 @@ burn_in = 5000
 seed = 42
 edge_probability = 0.2
 noise_sigma = 2.0
+noise_correlation = 0.0
 omega_mean = 6.283185307179586
 omega_sd = 1.0

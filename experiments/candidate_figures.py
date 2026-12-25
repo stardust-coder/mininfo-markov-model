@@ -196,7 +196,8 @@ def render_saved_run(out, *, threshold_count=21, threshold_min=0., threshold_max
             best = int(summary['best_index']); criterion = summary['criterion']
         else:
             best_row = summary['prediction_best'] if method == 'artg_sparse_te' else summary['best']
-            best = int(best_row['index']); criterion = 'aic'
+            best = int(best_row['index']); criterion = summary.get('criterion','aic') if method == 'artg_sparse' else 'aic'
+            if criterion not in ('tic','tic_hac'): criterion = 'aic'
             if lag_path is None:
                 raise ValueError('Missing saved adjacency_lag_path')
         entries.extend(path_entries(records, best, dim, order, mode, criterion,

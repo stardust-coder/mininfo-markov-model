@@ -7,16 +7,17 @@ import os
 import numpy as np
 from .selection import SelectionResult
 from .groups import _groups
+from .ridge import ridge_vector, design_path_ridge, design_refit_ridge
 
 _WORK = None
 
 def _init(x,h,d,device,chunk,threads,design_mode,verbose):
     global _WORK
     import torch
-    from .torch_backend import TorchDesign
+    from experiments.multitrial_mimm import make_trial_design
     torch.set_num_threads(threads)
     if device.startswith('cuda:'): torch.cuda.set_device(int(device.split(':')[1]))
-    _WORK = TorchDesign(x,h,d,device=device,chunk_size=chunk,design_mode=design_mode,progress=verbose)
+    _WORK = make_trial_design(x,h,d,device=device,chunk_size=chunk,design_mode=design_mode,progress=verbose)
 
 def _path(D, jobs, groups, weights, settings, warm, checkpoint_dir=None, full=False, verbose=False, initial=None):
     ids,idx,_ = _groups(D.k,groups,weights)
@@ -27,7 +28,7 @@ def _path(D, jobs, groups, weights, settings, warm, checkpoint_dir=None, full=Fa
         from hashlib import sha256
         from experiments.reporting import checkpoint, restore, memory_start, memory_end
         cp=Path(checkpoint_dir)/f'path_{i}.pkl' if checkpoint_dir else None
-        fingerprint=sha256(repr(sorted(settings.items())).encode()+(b"" if x0 is None else np.asarray(x0,dtype="<f8").tobytes())).hexdigest()
+        fingerprint=sha256(repr(sorted((k,v) for k,v in settings.items() if k!="l2")).encode()+np.asarray(settings["l2"],dtype="<f8").tobytes()+(b"" if x0 is None else np.asarray(x0,dtype="<f8").tobytes())).hexdigest()
         if cp is not None and cp.exists():
             saved,entry=restore(cp)
             if saved==fingerprint and entry[0]['alpha']==float(a) and entry[2] is not None:
@@ -69,7 +70,8 @@ def _refit(D,cols,ridge,bandwidth,max_iter,tol,checkpoint_dir=None,stats_dir=Non
     from pathlib import Path
     from hashlib import sha256
     from experiments.reporting import checkpoint, restore, atomic, memory_start, memory_end
-    key=sha256(np.asarray(cols,dtype='<i8').tobytes()).hexdigest()
+    ridge=ridge_vector(ridge,D.k)[cols]
+    key=sha256(np.asarray(cols,dtype='<i8').tobytes()+ridge.astype("<f8").tobytes()).hexdigest()
     cp=Path(checkpoint_dir)/f'refit_{key}.pkl' if checkpoint_dir else None
     if cp is not None and cp.exists():
         saved=restore(cp)
@@ -98,7 +100,7 @@ def _refit(D,cols,ridge,bandwidth,max_iter,tol,checkpoint_dir=None,stats_dir=Non
         if stats_dir:
             dest=Path(stats_dir)/f'{key}.npz'
             save_start=time.perf_counter()
-            atomic(dest,lambda f:np.savez_compressed(f,columns=cols,J=ic['J'],I=ic['I'],I_NW=ic['I_NW'],**{k:ic[k] for k in ('I_POLITIS','politis_bandwidth') if k in ic},phi=ic['phi'],theta=candidate,loglik=ic['loglik'],ridge=ridge,N=D.N,B=D.B,bandwidth=ic['bandwidth'],objective_history=rf.objective_history if len(cols) else np.empty(0),kkt_history=rf.kkt_history if len(cols) else np.empty(0)))
+            atomic(dest,lambda f:np.savez_compressed(f,columns=cols,J=ic['J'],sensitivity=ic['sensitivity'],ridge_diagonal=ic['ridge_diagonal'],I=ic['I'],I_NW=ic['I_NW'],**{k:ic[k] for k in ('I_POLITIS','politis_bandwidth','trial_endpoint_counts') if k in ic},phi=ic['phi'],theta=candidate,loglik=ic['loglik'],ridge=float(ridge[0]) if len(ridge) and np.all(ridge==ridge[0]) else ridge,N=D.N,B=D.B,bandwidth=ic['bandwidth'],objective_history=rf.objective_history if len(cols) else np.empty(0),kkt_history=rf.kkt_history if len(cols) else np.empty(0)))
             info['statistics_file']=str(dest.name)
             info['refit_save_seconds']=time.perf_counter()-save_start
     except (RuntimeError,ValueError,np.linalg.LinAlgError) as exc: info.update(status='refit_failed',error=str(exc)); t=None
@@ -113,7 +115,7 @@ def _refit_worker(*args):
     if _WORK.progress: print(f'[{_WORK.device}] refit done: NW={result[1].get("plic_nw",float("nan")):.8g}, Politis={format(result[1]["plic_politis"],".8g") if "plic_politis" in result[1] else "not computed"}, status={result[1]["status"]}, seconds={result[1]["refit_seconds"]:.1f}, error={result[1].get("error", "-")}',flush=True)
     return result
 
-def select_plic_parallel(x,h,order,groups=None,weights=None,*,devices=('cpu',),mode='block-warm',chunk_size=None,design_mode='auto',torch_threads=1,alphas=None,n_alphas=81,alpha_min_ratio=1e-8,l2=1e-5,refit_ridge=1e-5,bandwidth=None,max_iter=5000,tol=1e-6,refit_max_iter=2000,refit_tol=1e-7,warm_start=True,progress=None,checkpoint_dir=None,stats_dir=None,event=None,refine_rounds=0,refine_points=4,refine_window=1,hac="nw",path_solver="prox-newton",relative_tol=1e-3,refine_max_intervals=8):
+def select_plic_parallel(x,h,order,groups=None,weights=None,*,devices=('cpu',),mode='block-warm',chunk_size=None,design_mode='auto',torch_threads=1,alphas=None,n_alphas=81,alpha_min_ratio=1e-8,l2=None,refit_ridge=None,bandwidth=None,max_iter=5000,tol=1e-6,refit_max_iter=2000,refit_tol=1e-7,warm_start=True,progress=None,checkpoint_dir=None,stats_dir=None,event=None,refine_rounds=0,refine_points=4,refine_window=1,hac="nw",path_solver="prox-newton",relative_tol=1e-3,refine_max_intervals=8):
     """Modes: sequential, cold (dynamic per-alpha), block-warm, hybrid.
 
     All modes globally deduplicate supports before refitting. Hybrid uses one
@@ -124,22 +126,25 @@ def select_plic_parallel(x,h,order,groups=None,weights=None,*,devices=('cpu',),m
     if hac not in ("nw","politis"): raise ValueError("Invalid HAC method")
     criterion="plic_"+hac
     import torch
-    from .torch_backend import TorchDesign
+    from experiments.multitrial_mimm import make_trial_design
+    from experiments.trial_data import ic_warning
+    ic_warning(np.asarray(x)[:,None] if np.ndim(x)==1 else x,"PLIC")
     start=time.perf_counter()
     devices=tuple(devices)
     if mode not in ('sequential','cold','block-warm','hybrid') or not devices or torch_threads<1: raise ValueError('Invalid parallel settings')
     cuda=[v for v in devices if v!='cpu']
     if len(set(cuda))!=len(cuda) or any(not v.startswith('cuda:') or not v[5:].isdigit() or int(v[5:])>=torch.cuda.device_count() for v in cuda): raise ValueError('Invalid or unavailable CUDA devices')
     if mode=='sequential': devices=devices[:1]
-    if not np.isfinite([l2,refit_ridge,tol,refit_tol,alpha_min_ratio]).all() or min(l2,refit_ridge)<0 or min(tol,refit_tol)<=0 or min(max_iter,refit_max_iter,n_alphas)<1 or not 0<alpha_min_ratio<=1: raise ValueError('Invalid selection settings')
+    if not np.isfinite([tol,refit_tol,alpha_min_ratio]).all() or min(tol,refit_tol)<=0 or min(max_iter,refit_max_iter,n_alphas)<1 or not 0<alpha_min_ratio<=1: raise ValueError('Invalid selection settings')
     if refine_rounds<0 or refine_points<1 or refine_window<1: raise ValueError('Invalid refinement settings')
     torch.set_num_threads(torch_threads)
     verbose=event is not None
     os.environ['MIMM_WORKERS']=str(len(devices))
     if verbose: print(f'[setup] devices={devices}, data={np.shape(x)}, order={order}, initial alphas={n_alphas}',flush=True)
-    D=TorchDesign(x,h,order,device=devices[0],chunk_size=chunk_size,design_mode=design_mode,progress=verbose)
-    if bandwidth is not None and (not isinstance(bandwidth,(int,np.integer)) or not 0<=bandwidth<D.N): raise ValueError('Invalid bandwidth')
+    D=make_trial_design(x,h,order,device=devices[0],chunk_size=chunk_size,design_mode=design_mode,progress=verbose)
+    if bandwidth is not None and (not isinstance(bandwidth,(int,np.integer)) or not 0<=bandwidth<min(getattr(D,'trial_endpoint_counts',(D.N,)))): raise ValueError('Invalid bandwidth')
     ids,idx,_=_groups(D.k,groups,weights); k=D.k
+    l2=design_path_ridge(D) if l2 is None else ridge_vector(l2,k); refit_ridge=design_refit_ridge(D,refit_ridge)
     if verbose: print("[setup] calculating lambda_max",flush=True)
     lm=D.lambda_max(groups,weights)
     if verbose: print(f"[setup] lambda_max={lm:.8g}",flush=True)

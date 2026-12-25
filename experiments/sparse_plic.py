@@ -5,8 +5,10 @@ import csv
 import json
 from pathlib import Path
 import numpy as np
+from experiments.trial_data import load_series, trials, metadata, ic_warning
 from mimm import torus_features, var_features, torus_groups, var_groups, phase_difference_features, phase_difference_groups, phase_amplitude_features, phase_amplitude_groups, select_plic
 from mimm.parallel_selection import select_plic_parallel
+from mimm.ridge import edge_ridge, ridge_defaults
 
 
 def main():
@@ -36,8 +38,10 @@ def main():
     p.add_argument('--alphas',type=Path,help='Optional descending .npy grid on mean-loss scale')
     p.add_argument('--group-mode',choices=['edge','edge-lag'],default='edge',help='Group all lags per directed pair, or select each pair/lag separately')
     p.add_argument('--weights',choices=['unit','sqrt-size'],default='unit')
-    p.add_argument('--l2',type=float,default=1e-5)
-    p.add_argument('--refit-ridge',type=float,default=1e-5)
+    p.add_argument('--l2',type=float,default=None,help='Optional uniform path ridge override')
+    p.add_argument('--self-ridge',type=float,default=None)
+    p.add_argument('--other-ridge',type=float,default=None)
+    p.add_argument('--refit-ridge',type=float,default=None)
     p.add_argument('--hac',choices=['nw','politis'],default='nw')
     p.add_argument('--bandwidth',type=int,default=None)
     p.add_argument('--max-iter',type=int,default=5000)
@@ -57,11 +61,16 @@ def main():
     if args.pac_phase_difference and args.features!='phase-amplitude': p.error('--pac-phase-difference requires phase-amplitude')
     if args.features in ('var','custom') and (args.target_multiplier!=1 or args.source_multiplier!=1): p.error('Phase multipliers require built-in phase features')
     if args.features=='phase-amplitude' and not args.pac_phase_difference and args.target_multiplier!=1: p.error('PAC target multiplier requires --pac-phase-difference')
-    x=np.load(args.data,allow_pickle=False)
-    if x.ndim==1: x=x[:,None]
-    if x.ndim!=2: p.error('Expected (time, channels) data')
-    n,input_dim=x.shape; d=args.order
-    if d<1 or n-2*d<2 or input_dim<1 or not np.isfinite(x).all(): p.error("Require finite data, positive order and at least two exchangeable observations")
+    d=args.order
+    if d<1: p.error('Order must be positive')
+    try:
+        x=load_series(args.data,allow_vector=True)
+        blocks=trials(x,2*d+2)
+    except ValueError as exc: p.error(str(exc))
+    args.self_ridge,args.other_ridge,args.refit_ridge = ridge_defaults(len(blocks),args.self_ridge,args.other_ridge,args.refit_ridge)
+    ridge_values=[args.self_ridge,args.other_ridge,args.refit_ridge]+([] if args.l2 is None else [args.l2])
+    if not np.isfinite(ridge_values).all() or min(ridge_values)<0: p.error("Ridge coefficients must be finite and nonnegative")
+    n,input_dim=blocks.shape[0]*blocks.shape[1],blocks.shape[2]
     dim=input_dim
     if args.features=='phase-amplitude':
         if input_dim<2 or input_dim%2: p.error('Expected [phase block, amplitude block] with equal channel counts')
@@ -75,7 +84,7 @@ def main():
         c=args.custom_components
         def group_fn(p,order,mode): return np.repeat(var_groups(p,order,mode),c)
         custom_source=inspect.getsourcefile(h)
-        if n<d+1 or np.asarray(h(x[d::-1])).size!=d*dim*dim*c: p.error('custom h must return order * dim * dim * components features')
+        if n<d+1 or np.asarray(h(blocks[0,d::-1])).size!=d*dim*dim*c: p.error('custom h must return order * dim * dim * components features')
     else:
         if args.custom_h: p.error('--custom-h requires --features custom')
         h,group_fn,c={'torus':(torus_features,torus_groups,4),'var':(var_features,var_groups,1),'phase-difference':(phase_difference_features,phase_difference_groups,2),'phase-amplitude':(phase_amplitude_features,phase_amplitude_groups,2)}[args.features]
@@ -88,10 +97,13 @@ def main():
         from .dense_mimm import fit_dense
         if len(devices) != 1 or ',' in devices[0]: p.error('Dense fitting requires exactly one device')
         if args.resume: p.error('Dense fitting does not support resume')
+        if args.l2 is None: args.l2=0.
         fit_dense(args, x, h, dim, c, devices[0])
         return
     if args.threshold is not None: p.error('--threshold is for dense fitting only')
-    N=n-2*d; B=N*(N-1)//2
+    ic_warning(x,"PLIC")
+    endpoints=blocks.shape[1]-2*d
+    N=len(blocks)*endpoints; B=len(blocks)*endpoints*(endpoints-1)//2
     groups=group_fn(dim,d,args.group_mode); weights=np.ones(len(np.unique(groups))) if args.weights=='unit' else None
     args.output.mkdir(parents=True,exist_ok=True)
     # Do not mix stale best-model files with results from a new run.
@@ -99,7 +111,10 @@ def main():
     config={**vars(args),'data':str(args.data),'output':str(args.output),'alphas':str(args.alphas) if args.alphas else None,'n':n,'dim':dim,'input_dim':input_dim,'N':N,'B':B,'endpoint':'interior','loss_scale':'mean','support':'exact group zero','criterion':'plic_'+args.hac}
     # Preserve the existing sparse checkpoint schema.
     config.pop('estimator'); config.pop('threshold')
+    config.update(metadata(x),trial_endpoint_counts=[endpoints]*len(blocks),ic_provisional=len(blocks)>1)
     config.update(output_schema_version='1.1.0',custom_h_sha256=sha256(custom_source) if custom_source else None,data_sha256=sha256(args.data),alphas_sha256=sha256(args.alphas) if args.alphas else None)
+    path_ridge=edge_ridge(dim,d,c,args.self_ridge,args.other_ridge) if args.l2 is None else np.full(d*dim*dim*c,args.l2)
+    config.update(path_ridge_diagonal=path_ridge.tolist(),refit_ridge_diagonal=[args.refit_ridge]*len(path_ridge))
     prepare(args,config)
     # Preserve matching input metadata and optional truth for downstream analysis.
     if not args.resume:
@@ -116,7 +131,7 @@ def main():
                 print('Ignoring input metadata: data hash mismatch',flush=True)
     def progress(r):
         print(f"{r['index']+1}: alpha={r['alpha']:.6g} status={r['status']} groups={len(r['active_groups'])} PLIC={r.get('plic_'+args.hac,float('nan')):.8g} cache={r['cache_hit']}",flush=True)
-    result=select_plic_parallel(x,h,d,groups,weights,devices=devices,mode=args.parallel_mode,chunk_size=args.chunk_size,design_mode=args.design_mode,torch_threads=args.torch_threads,alphas=np.load(args.alphas,allow_pickle=False) if args.alphas else None,n_alphas=args.n_alphas,alpha_min_ratio=args.alpha_min_ratio,l2=args.l2,refit_ridge=args.refit_ridge,bandwidth=args.bandwidth,hac=args.hac,path_solver=args.path_solver,relative_tol=args.relative_tol,refine_max_intervals=args.refine_max_intervals,max_iter=args.max_iter,tol=args.tol,refit_max_iter=args.refit_max_iter,refit_tol=args.refit_tol,warm_start=not args.cold_start,progress=progress,refine_rounds=args.refine_rounds,refine_points=args.refine_points,refine_window=args.refine_window,checkpoint_dir=str(args.output/'checkpoints') if args.checkpoint_every else None,stats_dir=str(args.output/'plic_statistics') if args.save_level=='full' else None,event=lambda phase,i,n:print(f'{phase}: {i}/{n}',flush=True))
+    result=select_plic_parallel(x,h,d,groups,weights,devices=devices,mode=args.parallel_mode,chunk_size=args.chunk_size,design_mode=args.design_mode,torch_threads=args.torch_threads,alphas=np.load(args.alphas,allow_pickle=False) if args.alphas else None,n_alphas=args.n_alphas,alpha_min_ratio=args.alpha_min_ratio,l2=path_ridge,refit_ridge=args.refit_ridge,bandwidth=args.bandwidth,hac=args.hac,path_solver=args.path_solver,relative_tol=args.relative_tol,refine_max_intervals=args.refine_max_intervals,max_iter=args.max_iter,tol=args.tol,refit_max_iter=args.refit_max_iter,refit_tol=args.refit_tol,warm_start=not args.cold_start,progress=progress,refine_rounds=args.refine_rounds,refine_points=args.refine_points,refine_window=args.refine_window,checkpoint_dir=str(args.output/'checkpoints') if args.checkpoint_every else None,stats_dir=str(args.output/'plic_statistics') if args.save_level=='full' else None,event=lambda phase,i,n:print(f'{phase}: {i}/{n}',flush=True))
     (args.output/'timing.json').write_text(json.dumps(result.timing,indent=2))
     rows=result.records
     total,offdiag,lag_total,lag_offdiag=support_counts(rows,dim,d,args.group_mode)

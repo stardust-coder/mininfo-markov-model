@@ -10,14 +10,14 @@ import sys
 import numpy as np
 
 
-NOISE_CORRELATION = 0.5
+NOISE_CORRELATION = 0.0
 
 
 def simulate(N, seed=42, directed=False, T=250., base_k=5., dt=.01,
-             edge_probability=.2, noise_sigma=2.0, omega_mean=2*np.pi, omega_sd=1., burn_in=5000):
+             edge_probability=.2, noise_sigma=2.0, omega_mean=2*np.pi, omega_sd=1., burn_in=5000, noise_correlation=NOISE_CORRELATION):
     """Euler–Maruyama for dtheta = (omega + K sin(delta theta)) dt + sigma dW.
 
-    Brownian components have fixed pairwise correlation NOISE_CORRELATION.
+    Brownian components have pairwise correlation noise_correlation.
     K is the effective target-by-source coupling matrix, base_k per edge.
     T is retained physical duration after burn_in additional steps; noise_sigma is diffusion amplitude, not step SD.
     """
@@ -26,6 +26,8 @@ def simulate(N, seed=42, directed=False, T=250., base_k=5., dt=.01,
             or not 0 <= edge_probability <= 1 or min(T, dt) <= 0
             or min(base_k, noise_sigma, omega_sd) < 0):
         raise ValueError('Invalid simulation settings')
+    if not 0 <= noise_correlation <= 1:
+        raise ValueError('noise_correlation must be in [0,1]')
     if not isinstance(burn_in, (int, np.integer)) or burn_in < 0:
         raise ValueError("burn_in must be a nonnegative integer")
     steps = int(round(T / dt))
@@ -46,8 +48,8 @@ def simulate(N, seed=42, directed=False, T=250., base_k=5., dt=.01,
     X = np.empty((steps, N))
     R = np.empty(steps)
     noise_scale = noise_sigma * np.sqrt(dt)
-    independent_scale = np.sqrt(1 - NOISE_CORRELATION)
-    common_scale = np.sqrt(NOISE_CORRELATION)
+    independent_scale = np.sqrt(1 - noise_correlation)
+    common_scale = np.sqrt(noise_correlation)
     for t in range(-burn_in, steps):
         theta = np.mod(theta, 2*np.pi)
         if t >= 0:
@@ -60,10 +62,12 @@ def simulate(N, seed=42, directed=False, T=250., base_k=5., dt=.01,
 
 
 def evaluate(K,adj):
-    mask=~np.eye(len(K),dtype=bool); truth=(K!=0)[mask]; pred=(adj!=0)[mask]
-    tp=int(np.sum(truth&pred)); fp=int(np.sum(~truth&pred)); fn=int(np.sum(truth&~pred)); tn=int(np.sum(~truth&~pred))
-    ratio=lambda a,b: a/b if b else None
-    return dict(tp=tp,fp=fp,fn=fn,tn=tn,precision=ratio(tp,tp+fp),recall=ratio(tp,tp+fn),f1=ratio(2*tp,2*tp+fp+fn),specificity=ratio(tn,tn+fp),true_edges=tp+fn,estimated_edges=tp+fp)
+    from experiments.kuramoto_metrics import metrics
+    result = metrics(adj, K)
+    result['true_edges'] = result.pop('n_true')
+    result['estimated_edges'] = result.pop('n_selected')
+    result.pop('hamming')
+    return result
 
 
 def main():
@@ -72,6 +76,7 @@ def main():
     p.add_argument('--directed',action='store_true'); p.add_argument('--T',type=float,default=250.)
     p.add_argument('--dt',type=float,default=.01); p.add_argument('--base-k',type=float,default=5.)
     p.add_argument('--edge-probability',type=float,default=.2); p.add_argument('--noise-sigma',type=float,default=2.0)
+    p.add_argument('--noise-correlation',type=float,default=NOISE_CORRELATION)
     p.add_argument('--omega-mean',type=float,default=2*np.pi); p.add_argument('--omega-sd',type=float,default=1.)
     p.add_argument('--burn-in',type=int,default=5000,help='Additional initial integration steps discarded before T')
     p.add_argument('--stride',type=int,default=10); p.add_argument('--output',type=Path,required=True)
@@ -82,11 +87,11 @@ def main():
     if any(v.split('=')[0] in ('--data','--output','--features','--order') for v in extra): p.error('data/output/features/order are fixed by this experiment')
     if not resume and out.exists() and any(out.iterdir()): p.error('Output directory must be empty')
     if a.burn_in<0 or a.stride<1: p.error('Invalid burn-in or stride')
-    X,K,omega,R=simulate(a.nodes,a.seed,a.directed,a.T,a.base_k,a.dt,a.edge_probability,a.noise_sigma,a.omega_mean,a.omega_sd,burn_in=a.burn_in)
+    X,K,omega,R=simulate(a.nodes,a.seed,a.directed,a.T,a.base_k,a.dt,a.edge_probability,a.noise_sigma,a.omega_mean,a.omega_sd,burn_in=a.burn_in,noise_correlation=a.noise_correlation)
     data=X[::a.stride]
     if len(data)<4: p.error('Too few observations after burn-in/stride')
     out.mkdir(parents=True,exist_ok=True)
-    config={k:v for k,v in vars(a).items() if k not in ('output','sparse_args')}; config.update(simulator='euler_maruyama',coupling_normalization='none',noise_correlation=NOISE_CORRELATION,n=len(data),sampling_interval=a.dt*a.stride,feature='cos/sin(current target - lagged source)',order=1)
+    config={k:v for k,v in vars(a).items() if k not in ('output','sparse_args')}; config.update(simulator='euler_maruyama',coupling_normalization='none',noise_correlation=a.noise_correlation,n=len(data),sampling_interval=a.dt*a.stride,feature='cos/sin(current target - lagged source)',order=1)
     if resume:
         if json.loads((out/'simulation_config.json').read_text())!=config or not np.array_equal(np.load(out/'phase_data.npy'),data) or not np.array_equal(np.load(out/'K_true.npy'),K): p.error('Simulation settings or data differ from original run')
     else:

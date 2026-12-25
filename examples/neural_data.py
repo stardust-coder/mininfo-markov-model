@@ -167,7 +167,7 @@ DEFAULT_MARMOSET_SAMPLERATE = 1000.0
 @dataclass(frozen=True)
 class NeuralDataset:
     name: str
-    data: np.ndarray  # (trial, channel, time)
+    data: np.ndarray  # (epoch, channel, time)
     channel_names: list[str]
     samplerate: float
     mne_epochs: object = None
@@ -176,7 +176,7 @@ class NeuralDataset:
     def __post_init__(self):
         x = np.asarray(self.data)
         if x.ndim != 3 or min(x.shape) == 0 or np.iscomplexobj(x):
-            raise ValueError("Expected nonempty real (trial, channel, time) data")
+            raise ValueError("Expected nonempty real (epoch, channel, time) data")
         if not np.isfinite(self.samplerate) or self.samplerate <= 0:
             raise ValueError("Invalid sampling rate")
         if len(self.channel_names) != x.shape[1] or len(set(self.channel_names)) != x.shape[1]:
@@ -184,7 +184,7 @@ class NeuralDataset:
         object.__setattr__(self, "data", x)
 
     @property
-    def n_trials(self): return self.data.shape[0]
+    def n_epochs(self): return self.data.shape[0]
     @property
     def n_channels(self): return self.data.shape[1]
     @property
@@ -439,27 +439,27 @@ def transform_signal(x,spec,*,samplerate,filter_order=4):
     return hilbert_feature(x,spec.band,spec.feature,samplerate=samplerate,filter_order=filter_order)
 
 
-def extract_feature_matrix(dataset,spec,*,trials=None,channels=None):
-    """Returns (trial,time,channel), never concatenates trials."""
-    ti=_indices(trials,dataset.n_trials); ci=_indices(channels,dataset.n_channels)
+def extract_feature_matrix(dataset,spec,*,epoch_indices=None,channels=None):
+    """Returns (epoch,time,channel), never concatenates epochs."""
+    ti=_indices(epoch_indices,dataset.n_epochs); ci=_indices(channels,dataset.n_channels)
     return transform_signal(dataset.data[ti][:,ci],spec,samplerate=dataset.samplerate).transpose(0,2,1)
 
 
 @dataclass(frozen=True)
 class PACResult:
-    phase: np.ndarray  # (trial,time,channel)
+    phase: np.ndarray  # (epoch,time,channel)
     amplitude: np.ndarray
     metadata: dict
 
-    def matrix(self, trial=0):
-        if not 0<=trial<len(self.phase): raise IndexError('Invalid trial')
-        return np.concatenate([self.phase[trial],self.amplitude[trial]],axis=1)
+    def matrix(self, epoch=0):
+        if not 0<=epoch<len(self.phase): raise IndexError('Invalid epoch')
+        return np.concatenate([self.phase[epoch],self.amplitude[epoch]],axis=1)
 
 
-def _phase_input(dataset, band, channels, trials, filter_order, edge_seconds):
+def _phase_input(dataset, band, channels, epoch_indices, filter_order, edge_seconds):
     fs = dataset.samplerate
     pb = _band(band, fs)
-    ti = _indices(trials, dataset.n_trials)
+    ti = _indices(epoch_indices, dataset.n_epochs)
     ci = _indices(channels, dataset.n_channels)
     names = [dataset.channel_names[i] for i in ci]
     bad = set(dataset.metadata.get('bad_channels', [])) & set(names)
@@ -467,7 +467,7 @@ def _phase_input(dataset, band, channels, trials, filter_order, edge_seconds):
         raise ValueError(f'Selected bad channels: {sorted(bad)}')
     x = _finite(dataset.data[ti][:, ci])
     if np.any(np.ptp(x, axis=-1) == 0):
-        raise ValueError('Constant channel/trial')
+        raise ValueError('Constant channel/epoch')
     if edge_seconds is None:
         edge_seconds = 3 / pb[0]
     if not np.isfinite(edge_seconds) or edge_seconds < 0:
@@ -476,7 +476,7 @@ def _phase_input(dataset, band, channels, trials, filter_order, edge_seconds):
     if dataset.n_times <= 2 * margin:
         raise ValueError('Recording too short for requested edge exclusion')
     meta = dict(dataset=dataset.name, source_metadata=dataset.metadata,
-                channel_names=names, trials=ti, samplerate=fs,
+                channel_names=names, epoch_indices=ti, samplerate=fs,
                 phase_band=list(pb),
                 filter='Butterworth SOS forward-backward + FFT Hilbert',
                 filter_order=filter_order, edge_samples=margin,
@@ -493,14 +493,14 @@ def _interior_window(dataset, window, margin):
     return start, stop
 
 
-def extract_phase(dataset, band, *, channels=None, trials=None, window=None,
+def extract_phase(dataset, band, *, channels=None, epoch_indices=None, window=None,
                   filter_order=4, edge_seconds=None):
-    """Return (trial, time, channel) phases and metadata; never concatenate trials.
+    """Return (epoch, time, channel) phases and metadata; never concatenate epochs.
 
-    Filter intact trials before cropping. Window uses original trial coordinates.
+    Filter intact epochs before cropping. Window uses original epoch coordinates.
     If edge_seconds is None, exclude three cycles of the lower band edge.
     """
-    x, pb, margin, meta = _phase_input(dataset, band, channels, trials,
+    x, pb, margin, meta = _phase_input(dataset, band, channels, epoch_indices,
                                        filter_order, edge_seconds)
     start, stop = _interior_window(dataset, window, margin)
     phase = hilbert_feature(x, pb, 'phase', samplerate=dataset.samplerate,
@@ -509,7 +509,7 @@ def extract_phase(dataset, band, *, channels=None, trials=None, window=None,
     return phase[..., start:stop].transpose(0, 2, 1), meta
 
 
-def _pac_full(dataset,phase_band,amplitude_band,channels,trials,filter_order,edge_seconds):
+def _pac_full(dataset,phase_band,amplitude_band,channels,epoch_indices,filter_order,edge_seconds):
     fs = dataset.samplerate
     pb = _band(phase_band, fs)
     ab = _band(amplitude_band, fs)
@@ -517,7 +517,7 @@ def _pac_full(dataset,phase_band,amplitude_band,channels,trials,filter_order,edg
         raise ValueError('Phase and amplitude bands must not overlap')
     if ab[1]-ab[0] < 2*pb[1]:
         warnings.warn('Amplitude band may exclude modulation sidebands; check spectral peaks and sensitivity.')
-    x, pb, margin, meta = _phase_input(dataset, pb, channels, trials,
+    x, pb, margin, meta = _phase_input(dataset, pb, channels, epoch_indices,
                                        filter_order, edge_seconds)
     phase = hilbert_feature(x, pb, 'phase', samplerate=fs, filter_order=filter_order)
     amp = hilbert_feature(x, ab, 'envelope', samplerate=fs, filter_order=filter_order)
@@ -560,10 +560,10 @@ def _result(p, a, meta, normalization, amplitude_scale):
     return PACResult(p.transpose(0, 2, 1), amplitude.transpose(0, 2, 1), meta)
 
 
-def extract_pac(dataset,phase_band,amplitude_band,*,channels=None,trials=None,window=None,
+def extract_pac(dataset,phase_band,amplitude_band,*,channels=None,epoch_indices=None,window=None,
                 filter_order=4,edge_seconds=None,normalization='none',amplitude_scale=None):
-    """Filter complete trials then select contiguous interior samples. Window is in original trial coordinates."""
-    p,a,m,meta=_pac_full(dataset,phase_band,amplitude_band,channels,trials,filter_order,edge_seconds)
+    """Filter complete epochs then select contiguous interior samples. Window is in original epoch coordinates."""
+    p,a,m,meta=_pac_full(dataset,phase_band,amplitude_band,channels,epoch_indices,filter_order,edge_seconds)
     start,stop=_interior_window(dataset,window,m)
     meta['window_samples']=[start,stop]
     return _result(p[...,start:stop],a[...,start:stop],meta,normalization,amplitude_scale)
@@ -572,7 +572,7 @@ def extract_pac(dataset,phase_band,amplitude_band,*,channels=None,trials=None,wi
 def extract_event_pac(dataset,events,phase_band,amplitude_band,*,epoch_window=(-1.5,1.5),channels=None,
                       filter_order=4,edge_seconds=None,normalization='none',amplitude_scale=None):
     """Filter continuous recording before event slicing. Events are absolute 0-based sample indices."""
-    if dataset.n_trials!=1: raise ValueError('Expected a continuous recording')
+    if dataset.n_epochs!=1: raise ValueError('Expected a continuous recording')
     events=np.asarray(events)
     if events.ndim!=1 or not np.issubdtype(events.dtype,np.integer) or np.any(events<0): raise ValueError('Expected nonnegative integer event samples')
     p,a,m,meta=_pac_full(dataset,phase_band,amplitude_band,channels,[0],filter_order,edge_seconds)
@@ -582,12 +582,12 @@ def extract_event_pac(dataset,events,phase_band,amplitude_band,*,epoch_window=(-
 
 
 def save_pac(result,output):
-    """One MIMM input file per trial, with metadata and feature arrays."""
+    """One MIMM input file per epoch, with metadata and feature arrays."""
     output=Path(output); output.mkdir(parents=True,exist_ok=True)
     if any(output.iterdir()): raise FileExistsError('Use an empty output directory')
     np.save(output/'phase.npy',result.phase); np.save(output/'amplitude.npy',result.amplitude)
     files=[]
     for i in range(len(result.phase)):
-        name='phase_amplitude.npy' if len(result.phase)==1 else f'phase_amplitude_trial{i:04d}.npy'
+        name='phase_amplitude.npy' if len(result.phase)==1 else f'phase_amplitude_epoch{i:04d}.npy'
         np.save(output/name,result.matrix(i)); files.append(name)
     (output/'metadata.json').write_text(json.dumps({**result.metadata,'shape':list(result.phase.shape),'mimm_files':files},ensure_ascii=False,indent=2,default=lambda x:x.item() if isinstance(x,np.generic) else str(x)),encoding='utf-8')

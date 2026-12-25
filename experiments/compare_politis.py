@@ -18,7 +18,9 @@ def main():
             for r in csv.DictReader(f):
                 rep=int(r['replicate']); target=float(r['bias_mc_cv'])
                 with np.load(a.input/f'case{c}_statistics'/f'{rep:06d}.npz',allow_pickle=False) as z:
-                    v=_finish_plic(float(z['loglik']),z['J'],z['phi'],int(z['B']),int(z['N']),float(z['ridge']),int(z['bandwidth']))
+                    if 'trial_endpoint_counts' in z and len(z['trial_endpoint_counts'])>1:
+                        raise ValueError('This single-series diagnostic does not support multi-trial statistics')
+                    v=_finish_plic(float(z['loglik']),z['J'],z['phi'],int(z['B']),int(z['N']),z['ridge_diagonal'] if 'ridge_diagonal' in z else z['ridge'],int(z['bandwidth']))
                     S=v['politis_bandwidth']
                     rr.append(dict(case=c,replicate=rep,bias_nw=v['bias_nw'],bias_politis=v['bias_politis'],bias_iid=v['bias_iid'],bias_mc_cv=target,politis_bandwidth_mean=float(S.mean()),politis_bandwidth_max=int(S.max()),politis_psd_clipped=v['politis_psd_clipped'],politis_min_eigenvalue=v['politis_min_eigenvalue'],politis_fallback_count=v['politis_fallback_count'],politis_bandwidth_matrix=json.dumps(S.tolist())))
         if not rr: raise ValueError(f'No replicates for case {c}')

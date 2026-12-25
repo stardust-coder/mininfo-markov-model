@@ -12,6 +12,7 @@ CASES={1:[.5,.5,.5,.5],2:[1.,-1.,0.,0.]}
 REFERENCE={1:[2891.9,2623.8,171.5,1506.2,57.9],2:[2523.7,2187.9,155.9,1291.4,62.4]}
 
 def fit(D,ridge,record_history=False):
+    if not np.isfinite(ridge) or ridge<0: raise ValueError("Invalid ridge")
     def fun(t):
         z=D@t
         return np.logaddexp(0,-z).mean()+ridge*(t@t)/2, -D.T@expit(-z)/len(D)+ridge*t
@@ -71,11 +72,11 @@ def run_case(case,args):
     return summary
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--quick',action='store_true'); p.add_argument('--n',type=int,default=1000); p.add_argument('--outer',type=int,default=1000); p.add_argument('--inner',type=int,default=5000); p.add_argument('--grid',type=int,default=512); p.add_argument('--ridge',type=float,default=1e-5); p.add_argument('--bandwidth',type=int); p.add_argument('--seed',type=int,default=42); p.add_argument('--case',choices=['1','2','both'],default='both'); p.add_argument('--inner-mode',choices=['shared','nested'],default='shared'); p.add_argument('--theta-batch',type=int,default=32); p.add_argument('--row-chunk',type=int,default=32768); p.add_argument('--output',type=Path,default=Path('plic_results')); p.add_argument('--backend',choices=['numpy','torch'],default='numpy'); p.add_argument('--devices',default='cpu'); p.add_argument('--torch-threads',type=int,default=1); 
+    p=argparse.ArgumentParser(); p.add_argument('--quick',action='store_true'); p.add_argument('--n',type=int,default=1000); p.add_argument('--outer',type=int,default=1000); p.add_argument('--inner',type=int,default=5000); p.add_argument('--grid',type=int,default=512); p.add_argument('--ridge',type=float,default=0.); p.add_argument('--bandwidth',type=int); p.add_argument('--seed',type=int,default=42); p.add_argument('--case',choices=['1','2','both'],default='both'); p.add_argument('--inner-mode',choices=['shared','nested'],default='shared'); p.add_argument('--theta-batch',type=int,default=32); p.add_argument('--row-chunk',type=int,default=32768); p.add_argument('--output',type=Path,default=Path('plic_results')); p.add_argument('--backend',choices=['numpy','torch'],default='numpy'); p.add_argument('--devices',default='cpu'); p.add_argument('--torch-threads',type=int,default=1);
     from .reporting import add_options,prepare,json_write
     add_options(p); args=p.parse_args()
     if args.quick: args.n,args.outer,args.inner,args.grid=60,4,6,64
-    if min(args.n-3,args.outer,args.inner,args.theta_batch,args.row_chunk)<1 or args.ridge<0 or args.torch_threads<1: p.error('Invalid experiment settings')
+    if min(args.n-3,args.outer,args.inner,args.theta_batch,args.row_chunk)<1 or args.ridge!=0 or args.torch_threads<1: p.error('Invalid experiment settings')
     if args.backend=='numpy' and args.devices!='cpu': p.error('--devices requires --backend torch')
     if args.bandwidth is not None and not 0<=args.bandwidth<args.n-2: p.error('Invalid bandwidth')
     config=vars(args).copy(); config['output']=str(args.output); config['endpoint']='interior'; config['inner_checkpoint_batch']=args.checkpoint_every or 32

@@ -209,12 +209,12 @@ class TorchDesign:
 
     @torch.no_grad()
     def smooth(self,theta,l2=0.,gradient=True):
-        t=self.tensor(theta); loss=t.new_zeros(()); g=torch.zeros_like(t)
+        t=self.tensor(theta); l2=self.tensor(l2); loss=t.new_zeros(()); g=torch.zeros_like(t)
         blocks=(self._dense,) if self._dense is not None and self._dense.device==self.device else (D for _,_,D in self.chunks())
         for D in blocks:
             z=D@t; loss+=torch.nn.functional.softplus(-z).sum()
             if gradient: g-=D.T@torch.sigmoid(-z)
-        return loss/self.B+l2*t.dot(t)/2, g/self.B+l2*t if gradient else None
+        return loss/self.B+(l2*t).dot(t)/2, g/self.B+l2*t if gradient else None
 
     @torch.no_grad()
     def evaluate(self,theta,theta_batch=32):
@@ -273,8 +273,10 @@ class TorchDesign:
 
     @torch.no_grad()
     def fit(self,*,alpha=0.,groups=None,weights=None,l2=0.,x0=None,max_iter=5000,tol=1e-7,record_history=False,kkt_every=10,progress=None):
+        from .ridge import ridge_vector
+        l2 = ridge_vector(l2, self.k)
         if kkt_every<1: raise ValueError("kkt_every must be positive")
-        if not np.isfinite([alpha,l2,tol]).all() or min(alpha,l2)<0 or tol<=0 or max_iter<1: raise ValueError('Invalid optimization settings')
+        if not np.isfinite([alpha,tol]).all() or alpha<0 or tol<=0 or max_iter<1: raise ValueError('Invalid optimization settings')
         ids,label,w,norms=self._group_ops(groups,weights); a=alpha*w
         x=self.tensor(np.zeros(self.k) if x0 is None else x0).clone()
         if x.shape!=(self.k,) or not bool(torch.isfinite(x).all()): raise ValueError('Invalid initial vector')
@@ -347,10 +349,12 @@ class TorchDesign:
         For large operators without a suitable cache use warm-start L-BFGS.
         """
         from scipy.linalg import cholesky, solve_triangular
+        from .ridge import ridge_vector
+        l2 = ridge_vector(l2, self.k)
         x0=np.asarray(x0,dtype=float).copy()
         if x0.shape!=(self.k,) or not np.isfinite(x0).all():
             raise ValueError('Invalid refit initial vector')
-        if not np.isfinite([l2,tol]).all() or l2<0 or tol<=0 or max_iter<1:
+        if not np.isfinite(tol) or tol<=0 or max_iter<1:
             raise ValueError('Invalid refit settings')
         # Bound the dense preconditioner cost; no extra full design copy.
         cached=self._dense is not None or getattr(getattr(self,'parent',None),'_dense',None) is not None
@@ -456,7 +460,9 @@ class RestrictedTorchDesign(TorchDesign):
                 and self.parent._dense.device==self.device and self.k>=self.parent.k*.5):
             t=self.tensor(theta); full=t.new_zeros(self.parent.k)
             full[self.indices]=t
-            f,g=self.parent.smooth(full,l2,gradient)
+            penalty=t.new_zeros(self.parent.k)
+            penalty[self.indices]=self.tensor(l2)
+            f,g=self.parent.smooth(full,penalty,gradient)
             return f,g[self.indices] if gradient else None
         return super().smooth(theta,l2,gradient)
 

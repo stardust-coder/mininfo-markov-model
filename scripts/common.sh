@@ -12,6 +12,10 @@ SPARSE=(--group-mode "${GROUP_MODE:-edge}" --weights "${GROUP_WEIGHTS:-unit}" --
 
 if [[ ${SAVE_FIGURES:-1} == 1 ]]; then SPARSE+=(--save-figures); fi
 
+# Omitted flags must reach Python as omitted, so input series count sets defaults.
+if [[ -n ${SELF_RIDGE:-} ]]; then SPARSE+=(--self-ridge "$SELF_RIDGE"); fi
+if [[ -n ${OTHER_RIDGE:-} ]]; then SPARSE+=(--other-ridge "$OTHER_RIDGE"); fi
+if [[ -n ${MIMM_REFIT_RIDGE:-} ]]; then SPARSE+=(--refit-ridge "$MIMM_REFIT_RIDGE"); fi
 SPARSE+=(--chunk-size "${CHUNK_SIZE:-8192}")
 
 printf "[launch] devices=%s, parallel=%s, design=%s, chunk=%s\n" "$DEVICES" "$PARALLEL_MODE" "${DESIGN_MODE:-cached}" "${CHUNK_SIZE:-8192}" >&2

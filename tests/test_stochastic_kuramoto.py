@@ -66,12 +66,15 @@ def test_default_diffusion_amplitude():
 
 
 @pytest.mark.parametrize("nodes", [5, 19])
-def test_equicorrelated_increments(nodes):
+@pytest.mark.parametrize("rho", [None, .5])
+def test_equicorrelated_increments(nodes, rho):
     dt = .01
     x, _, _, _ = simulate(nodes, T=400, dt=dt, edge_probability=0,
-                          omega_mean=0, omega_sd=0, burn_in=0)
+                          omega_mean=0, omega_sd=0, burn_in=0,
+                          **({} if rho is None else {"noise_correlation": rho}))
     z = increments(x) / np.sqrt(dt)
-    expected = 2 * np.eye(nodes) + 2 * np.ones((nodes, nodes))
+    r = 0. if rho is None else rho
+    expected = 4 * ((1-r) * np.eye(nodes) + r * np.ones((nodes, nodes)))
     np.testing.assert_allclose(np.cov(z, rowvar=False), expected, atol=.13, rtol=0)
     lag_cov = (z[1:] - z[1:].mean(0)).T @ (z[:-1] - z[:-1].mean(0)) / (len(z)-1)
     assert np.max(np.abs(lag_cov)) < .13

@@ -3,7 +3,7 @@
 既存の `mimm/` は変更しない。入力は位相 p 列、振幅 p 列の順の既存 data.npy。
 
 ```bash
-MODEL=2 DEVICE=cuda:0 OUTPUT=results/pac_experimental/model2/000 bash scripts/run_pac_experimental.sh data/eeg_pac/patient02/trial00/000/data.npy
+MODEL=2 DEVICE=cuda:0 OUTPUT=results/pac_experimental/model2/000 bash scripts/run_pac_experimental.sh data/eeg_pac/patient02/epoch00/epochs1/000/data.npy
 ```
 
 MODEL=1: PACのみ、MODEL=2: PAC + 対角PPC/AAC、MODEL=3: PAC + 全PPC/AAC、MODEL=4: PAC + 対角PPC、MODEL=5: PAC + 対角AAC。
@@ -52,7 +52,7 @@ bash scripts/run_experiment.sh configs/representative/pac_eeg_all.toml --partici
 bash scripts/run_experiment.sh configs/representative/pac_eeg_all.toml --n-epochs 1 --participant 2 --state 000 --band slow-alpha
 ```
 
-標準の5ch PACは10 epochを独立にHilbert変換して連結、stride=1、端点除外0秒、固定スケーリング。`--n-epochs 1 --trial 0` で同じ全9手法をepoch 0のみ（2500点）で比較できる。既存データのみを生成する場合は `examples/human_eeg/make_eeg.py` を利用する。詳細はルートREADMEを参照。
+標準の5ch PACは全epochを独立にHilbert変換して独立系列として保持、stride=1、端点除外0秒、固定スケーリング。`--n-epochs 1 --start-epoch 0` で同じ全9手法をepoch 0のみ（2500点）で比較できる。既存データのみを生成する場合は `examples/human_eeg/make_eeg.py` を利用する。詳細はルートREADMEを参照。
 
 ## i.i.d.（lag 0）PAC ベースライン
 

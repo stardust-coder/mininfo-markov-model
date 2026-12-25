@@ -2,6 +2,7 @@
 import argparse,csv,json
 from pathlib import Path
 import numpy as np
+from mimm.ridge import ridge_vector
 
 
 def weights(kernel, q, n):
@@ -17,7 +18,9 @@ def weights(kernel, q, n):
 
 
 def corrections(z, qs, kernels):
-    phi=z['phi']; n=int(z['N']); b=int(z['B']); J=z['J']; A=J+float(z['ridge'])*np.eye(len(J))
+    if 'trial_endpoint_counts' in z and len(z['trial_endpoint_counts'])>1:
+        raise ValueError('This single-series diagnostic does not support multi-trial statistics; use recompute_hac')
+    phi=z['phi']; n=int(z['N']); b=int(z['B']); J=z['J']; A=J+np.diag(ridge_vector(z['ridge_diagonal'] if 'ridge_diagonal' in z else z['ridge'],len(J)))
     psi=phi-phi.mean(0); g0=4*psi.T@psi/n
     # FFT computes all lag cross-covariances with denominator N.
     f=np.fft.rfft(psi,n=2*n,axis=0)

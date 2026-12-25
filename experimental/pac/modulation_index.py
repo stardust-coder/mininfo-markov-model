@@ -95,7 +95,14 @@ def save_tort_mi(out, x):
     import matplotlib.pyplot as plt
     dest = Path(out)/'figures'
     dest.mkdir(parents=True, exist_ok=True)
-    mi, raw, adjusted, adjacency = tort_mi_surrogates(x)
+    if np.ndim(x)==3 and len(x)>1:
+        from benchmarks.pac.baselines import marginal
+        adjacency,mi,raw,adjusted=marginal(x,'tort_mi',n_surrogates=999,correction='holm')
+        shift_label='999 within-trial joint draws'
+    else:
+        if np.ndim(x)==3: x=x[0]
+        mi, raw, adjusted, adjacency = tort_mi_surrogates(x)
+        shift_label=f'all {len(x)-1} circular shifts'
     p = mi.shape[0]
     fig, ax = plt.subplots(figsize=(6, 5), layout='constrained')
     finite = mi[np.isfinite(mi)]
@@ -118,7 +125,7 @@ def save_tort_mi(out, x):
     cmap.set_bad('lightgray')
     im = ax.imshow(np.ma.masked_invalid(adjacency), cmap=cmap,
                    norm=BoundaryNorm([-.5, .5, 1.5], cmap.N))
-    ax.set(title=f'Tort MI adjacency (all {len(x)-1} circular shifts)\nHolm FWER 0.05; cells show adjusted p',
+    ax.set(title=f'Tort MI adjacency ({shift_label})\nHolm FWER 0.05; cells show adjusted p',
            xlabel='Phase source', ylabel='Amplitude target',
            xticks=np.arange(p), yticks=np.arange(p))
     ax.set_xticklabels(np.arange(1,p+1)); ax.set_yticklabels(np.arange(1,p+1))

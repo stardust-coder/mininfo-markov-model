@@ -1,12 +1,12 @@
 kind = "representative_eeg"
 methods = ["mimm_sparse"]
 output = "results/representative/pac_eeg_sparse"
-band = "all"
+band = "slow_alpha"
 [data]
 data_dir = "../data/Sedation-RestingState"
 patient = 2
 state = "000"
-trial = 0
+start_epoch = 0
 n_epochs = 10
 dim = 5
 mode = "phase-amplitude"

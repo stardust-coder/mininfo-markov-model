@@ -28,9 +28,9 @@ python -c 'import torch; print(torch.cuda.is_available(), torch.cuda.device_coun
 
 ```bash
 # 1. Human EEG 19ch: Sparse MIMM PPC（epoch 0のみ、2500点、3帯域）
-bash scripts/run_experiment.sh configs/representative/ppc_eeg_sparse.toml --participant 2 --state 000 --trial 0 --n-epochs 1 --stride 1 --band all
+bash scripts/run_experiment.sh configs/representative/ppc_eeg_sparse.toml --participant 2 --state 000 --start-epoch 0 --n-epochs all --stride 1 --band all
 # 2. Human EEG 19ch: 全PPC手法（epoch 0のみ、2500点、3帯域）
-bash scripts/run_experiment.sh configs/representative/ppc_eeg_all.toml --participant 2 --state 000 --trial 0 --n-epochs 1 --stride 1 --band all
+bash scripts/run_experiment.sh configs/representative/ppc_eeg_all.toml --participant 2 --state 000 --start-epoch 0 --n-epochs all --stride 1 --band all
 # 3. Kuramoto 5次元: Sparse MIMM PPC（1 seed）
 bash scripts/run_experiment.sh configs/representative/kuramoto5_sparse.toml
 # 4. Kuramoto 5次元: 全PPC手法（30 seeds、Mean ± SD）
@@ -40,33 +40,33 @@ bash scripts/run_experiment.sh configs/representative/kuramoto19_sparse.toml
 # 6. Kuramoto 19次元: 全PPC手法（30 seeds、Mean ± SD）
 bash scripts/run_experiment.sh configs/representative/kuramoto19_all.toml
 # 7. Human EEG 5ch: Sparse MIMM PAC（10 epochsを連結、2帯域ペア）
-bash scripts/run_experiment.sh configs/representative/pac_eeg_sparse.toml --participant 2 --state 000 --trial 0 --n-epochs 10 --stride 1 --band all
+bash scripts/run_experiment.sh configs/representative/pac_eeg_sparse.toml --participant 2 --state 000 --start-epoch 0 --n-epochs all --stride 1 --band all
 # 8. Human EEG 5ch: 全PAC手法（10 epochsを連結、2帯域ペア）
-bash scripts/run_experiment.sh configs/representative/pac_eeg_all.toml --participant 2 --state 000 --trial 0 --n-epochs 10 --stride 1 --band all
+bash scripts/run_experiment.sh configs/representative/pac_eeg_all.toml --participant 2 --state 000 --start-epoch 0 --n-epochs all --stride 1 --band all
 ```
 
 ### 実験条件
 
 | # | データ | 方法（手法数） | データ試行数（EEGは連結後） | 使用epoch数（1試行あたり） | 観測数（1試行・1帯域） | 周波数帯・帯域ペア数 | 総推定回数（試行 × 帯域 × 手法） | 出力（`results/representative/` 以下） |
 |---|---|---|---:|---:|---:|---|---:|---|
-| 1 | EEG 19ch | Sparse MIMM (1) | 1 | 1 | 2500 | 3 (Alpha/Beta/Gamma) | 1 × 3 × 1 = 3 | `ppc_eeg_sparse/` |
-| 2 | EEG 19ch | 全PPC手法 (11) | 1 | 1 | 2500 | 3 (Alpha/Beta/Gamma) | 1 × 3 × 11 = 33 | `ppc_eeg_all/` |
+| 1 | EEG 19ch | Sparse MIMM (1) | 1 | 全epoch | 2500 × N | 3 (Alpha/Beta/Gamma) | 1 × 3 × 1 = 3 | `ppc_eeg_sparse/` |
+| 2 | EEG 19ch | 全PPC手法 (11) | 1 | 全epoch | 2500 × N | 3 (Alpha/Beta/Gamma) | 1 × 3 × 11 = 33 | `ppc_eeg_all/` |
 | 3 | 有向 Kuramoto 5次元 | Sparse MIMM (1) | 1 | — | 2500 | 1 (帯域分割なし) | 1 × 1 × 1 = 1 | `kuramoto5_sparse/` |
 | 4 | 有向 Kuramoto 5次元 | 全PPC手法 (11) | 30 | — | 2500 | 1 (帯域分割なし) | 30 × 1 × 11 = 330 | `kuramoto5_all/` |
 | 5 | 有向 Kuramoto 19次元 | Sparse MIMM (1) | 1 | — | 2500 | 1 (帯域分割なし) | 1 × 1 × 1 = 1 | `kuramoto19_sparse/` |
 | 6 | 有向 Kuramoto 19次元 | 全PPC手法 (11) | 30 | — | 2500 | 1 (帯域分割なし) | 30 × 1 × 11 = 330 | `kuramoto19_all/` |
-| 7 | EEG 5ch | Sparse MIMM (1) | 1 | 10 | 25000 | 2 (Slow–Alpha/Theta–Gamma) | 1 × 2 × 1 = 2 | `pac_eeg_sparse/` |
-| 8 | EEG 5ch | 全PAC手法 (9) | 1 | 10 | 25000 | 2 (Slow–Alpha/Theta–Gamma) | 1 × 2 × 9 = 18 | `pac_eeg_all/` |
+| 7 | EEG 5ch | Sparse MIMM (1) | 1 | 全epoch | 2500 × N | 2 (Slow–Alpha/Theta–Gamma) | 1 × 2 × 1 = 2 | `pac_eeg_sparse/` |
+| 8 | EEG 5ch | 全PAC手法 (9) | 1 | 全epoch | 2500 × N | 2 (Slow–Alpha/Theta–Gamma) | 1 × 2 × 9 = 18 | `pac_eeg_all/` |
 
-**データ試行数と総推定回数は異なる。** EEGの1試行は1 participant・1 stateから選んだepoch（PPCは1、PACは10が既定）を連結した1データセットであり、各帯域を別々に推定する。epoch数は推定回数の乗数ではない。例えば実験1は1試行から3ネットワーク、実験7は1試行から2ネットワークを推定する。Kuramotoでは1乱数seedを1試行とし、帯域分割を行わない（回数の計算上は1とする）。総推定回数は予定される試行 × 帯域 × 手法の組み合わせ数であり、正則化パス上の個別fitやsurrogateの内部計算は含まない。
+**データセット数と総推定回数は異なる。** EEGは1 participant・1 stateから選択したepochを独立系列として保持し、各帯域について共通の1モデルを推定する。epoch数は推定回数の乗数ではない。Kuramotoでは1乱数seedを1試行とする。正則化パスやsurrogateの内部計算は総推定回数に含まない。
 
-**EEGの選択：** `--participant` はデータのpatient ID、`--state` は3桁の記録state、`--trial` は開始epochの0始まりのEEGLAB index、`--n-epochs` はそこから使う連続epoch数、`--stride` は連結後の間引き間隔。既定はPPCが `2 / 000 / 0 / 1 / 1`（epoch 0のみ）、PACが `2 / 000 / 0 / 10 / 1`（epoch 0–9）。不足するepochは暗黙に補わずエラーとする。1 epochだけなら `--n-epochs 1`。participantを変更するときは、そのparticipantに存在するstateも指定する（例えば `--participant 3 --state 003 --trial 0`）。TOMLの `[data]` の `patient`、`state`、`trial`、`n_epochs`、`stride` を編集してもよい。利用可能なID・stateは `examples/neural_data.py` の `HUMAN_EEG_RECORDINGS` の記録定義を参照（下記コマンドでも確認可能）。データルートは `[data].data_dir`（既定 `../data/Sedation-RestingState`、リポジトリ直下からの相対パス）。異なるparticipant、state、開始epoch、epoch数、strideは別の出力フォルダとなる。
+**EEGの選択：** `--participant` はpatient ID、`--state` は3桁の記録state、`--start-epoch` は読み込んだ記録内の0始まりのepoch位置、`--n-epochs` は連続epoch数または `all`（開始位置から末尾まで）。代表実験の既定は全epoch。`--epoch-indices 0 2 5 8` で任意のepochを選択できる（開始位置・個数との併用不可）。TOMLでは `[data]` の `start_epoch` と `n_epochs`、または `epoch_indices` を指定する。`--stride` は各epoch内での間引き間隔。範囲外・重複・空の選択はエラーとなる。participantを変更するときはstateも指定する。データルートは `[data].data_dir`（既定 `../data/Sedation-RestingState`）。使用したepoch位置と元のEEGLAB選択番号をメタデータに保存する。選択条件ごとに出力フォルダが異なる。
 
 ```bash
 # 利用可能な participant と state の一覧
 python -c 'from examples.neural_data import HUMAN_EEG_RECORDINGS as r; print("\n".join("%02d: %s" % (i, " ".join(v.state_ids)) for i,v in r.items()))'
 # 例: Participant 03、state 003、2番目のepochから10個、Alphaのみ、間引きなし（実行計画のみ）
-bash scripts/run_experiment.sh configs/representative/ppc_eeg_all.toml --participant 3 --state 003 --trial 1 --n-epochs 10 --band alpha --stride 1 --dry-run
+bash scripts/run_experiment.sh configs/representative/ppc_eeg_all.toml --participant 3 --state 003 --start-epoch 1 --n-epochs 10 --band alpha --stride 1 --dry-run
 ```
 
 | EEGの帯域 | 位相（Hz） | 振幅（Hz） |
@@ -79,7 +79,7 @@ bash scripts/run_experiment.sh configs/representative/ppc_eeg_all.toml --partici
 
 `--band all`（既定）は全帯域を実行する。PPCは `--band alpha` / `beta` / `gamma`、PACは `--band slow-alpha` / `theta-gamma`（アンダースコアも可）で1帯域に限定できる。TOMLのトップレベル `band` でも選択でき、CLIが優先する。帯域境界は `[bands.*]` で編集する。
 
-PPC・PACとも、各epochを元の250 Hzで独立にバンドパスフィルタ・Hilbert変換し、PPCは位相、PACは位相と振幅包絡を抽出する。PPC・PACとも端の除外は既定0秒（TOML `[data].edge_seconds` で変更可）。PACの固定スケーリング（振幅を `1e-6` で除算）は維持する。端点付近のフィルタ/Hilbertの過渡応答に注意し、必要に応じて端点除外の感度分析を行う。その後、epoch順に連結して全体を `x[::stride]` で間引く（既定1、250 Hz、間引きなし）。`--stride 10` を明示すると25 Hzになる。Beta・Gammaなど高速な位相の時間変化を扱う場合は、間引きによる時間分解能の低下に注意する。これは抽出済み特徴量の間引きで、アンチエイリアスフィルタを追加しない。**現在の時系列推定器はepoch境界を通常の遷移として扱うため、境界由来の人工的な遷移が含まれる。** 境界位置は `data_info.json` の `trial_offsets` に保存されるが、推定器での除外は未実装。PPC 19chは既存の19chセット、PAC 5chは F3/Fz/F4/O1/O2。表の観測数は1 epochが2500点の場合の値。実データのepoch長は読み込んだ記録に依存し、必要に応じstrideを調整する。端点除外を変える場合も `output` を変更する。
+PPC・PACとも、各epochを元の250 Hzで独立にバンドパスフィルタ・Hilbert変換し、PPCは位相、PACは位相と振幅包絡を抽出する。PPC・PACとも端の除外は既定0秒（TOML `[data].edge_seconds` で変更可）。PACの固定スケーリング（振幅を `1e-6` で除算）は維持する。端点付近のフィルタ/Hilbertの過渡応答に注意し、必要に応じて端点除外の感度分析を行う。その後、各epoch内で `x[:, ::stride, :]` により間引く（既定1、250 Hz、間引きなし）。`--stride 10` を明示すると25 Hzになる。Beta・Gammaなど高速な位相の時間変化を扱う場合は、間引きによる時間分解能の低下に注意する。これは抽出済み特徴量の間引きで、アンチエイリアスフィルタを追加しない。系列境界をまたぐ遷移や交換は行わない。複数epochでの情報量規準は暫定実装である。PPC 19chは既存の19chセット、PAC 5chは F3/Fz/F4/O1/O2。表の観測数は1 epochが2500点の場合の値。実データのepoch長は読み込んだ記録に依存し、必要に応じstrideを調整する。端点除外を変える場合も `output` を変更する。
 
 **Kuramotoの共通条件：** 有向 Erdős–Rényi グラフ（辺確率0.2）、Euler–Maruyama 離散化、非ゼロ辺の結合係数 `base_k=5.0`（次元数による正規化なし）、固有角周波数は独立な正規分布（平均2π rad/s、標準偏差1 rad/s）、等相関Brownianノイズ（振動子間相関0.5固定）の拡散振幅 `noise_sigma=2.0` rad/√s。dt=0.01、積分25000ステップ（コードの時間長 `T=250`）、stride=10、2500観測点、burn-in 5000ステップ（50秒、観測区間とは別）。1試行はseed=42、30試行はseed=0–29。`[data]` の `nodes`、`base_k`、`noise_sigma`、`omega_mean`、`omega_sd`、`stride`、`n_samples`（間引き後の観測数）等を変更できる。独立seedから生成したグラフは重複を許容する。旧von Misesノイズの `noise_kappa` は廃止し、独立ノイズを用いた旧実験とも異なるデータ生成条件なので結果を混在させない。詳細は [PPC実験](docs/ppc/README.md) を参照。
 
@@ -103,7 +103,7 @@ correction = "bh"  # bh / by / holm / max-stat / none
 
 単体推定では `CORRECTION=holm METHOD=plv bash scripts/run_ppc_baseline.sh data.npy` または `CORRECTION=by METHOD=tort_mi bash scripts/run_pac_baseline.sh pac.npy`。`none` は未補正の感度分析専用。`max-stat` は各surrogateでネットワーク全体の最大統計量を使用する。PPCでは全ノード、PACでは位相ブロックを固定し振幅チャンネルごとに独立な一様円環シフトを生成する（共同変換を復元抽出、identityも含む）。個別p値は従来の非復元シフト。max-statは共同完全帰無の下での検定であり、部分帰無での強いFWER制御には追加仮定が必要。辺ごとの生統計量の帰無分布の違いにも注意する。全方式で帰無下のシフト不変性が必要。
 
-**出力：** EEGは `patientXX/stateYYY/trialZZ/epochs1_stride1/帯域/`（PPC既定、PAC既定は `epochs10_stride1`） 以下に入力データ、各手法の結果、ログ、全手法比較時の `comparison/comparison.csv` と `comparison.png` を保存。PACは対角も含め、未定義な検定をNaNとして区別する。実EEGの真のグラフは不明なのでF1は計算しない。Kuramoto 1試行は `seed42/` 以下に真のグラフ・MIMM結果・比較図を保存。30試行は `per_seed.csv`、`summary.csv`、`config.json` に各手法のPrecision/Recall/F1/Hamming/SpecificityとMean ± sample SD（ddof=1）、成功・失敗件数を記録。PLV/PLIは無向骨格のみ、他は有向・骨格双方を評価し、自己辺は除く。Oracle F1は疎推定の有効な正則化パス、Denseと周辺指標の重み閾値候補から計算する。AUROCとAUPRC（average precision、同値は一括処理）も各手法の保存済み重みから計算し、無向骨格では両方向の最大重みを使う。クラスが存在せず定義できない指標は集計対象外とする。反復実験では一時推定ファイルを削除し、集計を保存する。失敗試行は平均から除外されるため `n_ok` を必ず確認する。
+**出力：** EEGは `patientXX/stateYYY/epochZZ/epochsall_stride1/帯域/`（既定は全epoch） 以下に入力データ、各手法の結果、ログ、全手法比較時の `comparison/comparison.csv` と `comparison.png` を保存。PACは対角も含め、未定義な検定をNaNとして区別する。実EEGの真のグラフは不明なのでF1は計算しない。Kuramoto 1試行は `seed42/` 以下に真のグラフ・MIMM結果・比較図を保存。30試行は `per_seed.csv`、`summary.csv`、`config.json` に各手法のPrecision/Recall/F1/Hamming/SpecificityとMean ± sample SD（ddof=1）、成功・失敗件数を記録。PLV/PLIは無向骨格のみ、他は有向・骨格双方を評価し、自己辺は除く。Oracle F1は疎推定の有効な正則化パス、Denseと周辺指標の重み閾値候補から計算する。AUROCとAUPRC（average precision、同値は一括処理）も各手法の保存済み重みから計算し、無向骨格では両方向の最大重みを使う。クラスが存在せず定義できない指標は集計対象外とする。反復実験では一時推定ファイルを削除し、集計を保存する。失敗試行は平均から除外されるため `n_ok` を必ず確認する。
 
 **計算環境：** 既定はSparse MIMM・AR-TGが4 GPU、Dense MIMMがCPU、Experimental PACがcuda:0、その他ベースラインがCPU。CPUで試す場合はコマンドの前に `DEVICES=cpu PARALLEL_MODE=sequential MIMM_DENSE_DEVICE=cpu PAC_DEVICE=cpu` を付ける。19次元はswap designのメモリ消費が大きいため、必要なら `DESIGN_MODE=matrix-free` を指定する（計算時間は増える）。すべてのコマンドに `--dry-run` を付けると実行計画を確認できる。再実行時はTOMLの `output` を変更して空の出力先を使う。
 

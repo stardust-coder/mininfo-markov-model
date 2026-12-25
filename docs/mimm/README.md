@@ -41,7 +41,7 @@ bash scripts/run_experiment.sh configs/simulation/graph.toml --input results/kur
 
 ```bash
 pip install -e '.[neural]'
-python examples/human_eeg/make_eeg.py --data-dir ../data/Sedation-RestingState --patient 2 --state 000 --trial 0 --dim 5
+python examples/human_eeg/make_eeg.py --data-dir ../data/Sedation-RestingState --patient 2 --state 000 --start-epoch 0 --dim 5
 FEATURES=phase-amplitude HAC=nw OUTPUT=results/eeg bash scripts/run_sparse.sh
 bash scripts/run_experiment.sh configs/simulation/graph.toml --input results/eeg
 ```
@@ -218,7 +218,7 @@ Sparse推定の既定は固定対数グリッド `N_ALPHAS=81`、`ALPHA_MIN_RATI
 | `SAVE_LEVEL` | `full` |
 | `CHECKPOINT_EVERY` | `1` |
 
-ridge（Group Lasso・refitともに `1e-5`）、refit許容誤差（`1e-7`）、最大反復数（Group Lasso 5000、refit 2000）、float64は従来どおりです。特徴関数、次数、整数倍率は実験に応じて指定します。
+ridge（単一系列では Group Lasso の自己辺 `5e-3`、非自己辺 `5e-7`、refit `5e-5`、複数系列ではすべて `0` が既定）、refit許容誤差（`1e-7`）、最大反復数（Group Lasso 5000、refit 2000）、float64は従来どおりです。特徴関数、次数、整数倍率は実験に応じて指定します。
 
 位相差モデルの実行例：
 

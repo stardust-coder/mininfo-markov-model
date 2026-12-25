@@ -1,6 +1,7 @@
 import numpy as np
 from scipy.special import expit
 from .groups import _groups
+from .ridge import ridge_vector
 
 def _design(D):
     D = np.asarray(D, dtype=float)
@@ -10,8 +11,9 @@ def _design(D):
 
 
 def _smooth(D, theta, l2=0.):
+    l2 = ridge_vector(l2, len(theta))
     z = D @ theta
-    return np.logaddexp(0., -z).mean() + l2*np.dot(theta,theta)/2, -D.T @ expit(-z)/len(D) + l2*theta
+    return np.logaddexp(0., -z).mean() + np.dot(l2*theta,theta)/2, -D.T @ expit(-z)/len(D) + l2*theta
 
 
 def _kkt(theta, grad, idx, thresholds):

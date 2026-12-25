@@ -3,6 +3,7 @@ import numpy as np
 from scipy.optimize import minimize
 from .objective import _design, _smooth, _kkt, lambda_max
 from .groups import _groups
+from .ridge import ridge_vector
 from .solver import solve_group_ple
 from .design import build_design, statistic
 
@@ -21,8 +22,9 @@ class MIMM:
     def fit(self,x,max_pairs=None,seed=0,l2=0.,*,alpha=0.,groups=None,weights=None,max_iter=5000,tol=1e-7,backend="auto",pairs=None,endpoint="interior",chunk_size=256,device="cpu"):
         if backend=="matrix_free":
             if max_pairs is not None or pairs is not None or endpoint!="interior": raise ValueError("matrix_free requires complete interior pairs")
-            from .torch_backend import TorchDesign
-            return self.fit_design(TorchDesign(x,self.h,self.order,device=device,chunk_size=chunk_size),alpha=alpha,groups=groups,weights=weights,l2=l2,max_iter=max_iter,tol=tol)
+            from experiments.multitrial_mimm import make_trial_design
+            if np.ndim(x)==1: x=np.asarray(x)[:,None]
+            return self.fit_design(make_trial_design(x,self.h,self.order,device=device,chunk_size=chunk_size,design_mode="matrix-free"),alpha=alpha,groups=groups,weights=weights,l2=l2,max_iter=max_iter,tol=tol)
         return self.fit_design(self.swap_features(x,max_pairs,seed,backend=backend,pairs=pairs,endpoint=endpoint,chunk_size=chunk_size),alpha=alpha,groups=groups,weights=weights,l2=l2,max_iter=max_iter,tol=tol)
 
     def fit_design(self,D,*,alpha=0.,groups=None,weights=None,l2=0.,x0=None,max_iter=5000,tol=1e-7):
@@ -33,7 +35,8 @@ class MIMM:
             if not result.success: warnings.warn(str(result.message),RuntimeWarning,stacklevel=2)
             return self
         D=_design(D)
-        if not np.isfinite([alpha,l2,tol]).all() or min(alpha,l2)<0 or tol<=0 or max_iter<1:
+        l2 = ridge_vector(l2, D.shape[1])
+        if not np.isfinite([alpha,tol]).all() or alpha<0 or tol<=0 or max_iter<1:
             raise ValueError('Invalid optimization parameters')
         ids,idx,w=_groups(D.shape[1],groups,weights)
         if alpha==0:

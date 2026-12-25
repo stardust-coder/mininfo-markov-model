@@ -6,6 +6,7 @@ needed. A support is refitted once, independently of the path warm starts.
 from dataclasses import dataclass
 import numpy as np
 from .groups import _groups
+from .ridge import ridge_vector, design_path_ridge, design_refit_ridge
 
 
 @dataclass
@@ -33,21 +34,21 @@ class SelectionResult:
 
 
 def select_plic(D, groups=None, weights=None, *, alphas=None, n_alphas=81,
-                alpha_min_ratio=1e-8, l2=1e-5, refit_ridge=1e-5,
+                alpha_min_ratio=1e-8, l2=None, refit_ridge=None,
                 bandwidth=None, max_iter=5000, tol=1e-6,
                 refit_max_iter=2000, refit_tol=1e-7, warm_start=True,
                 progress=None, hac="nw"):
     """Minimize the selected HAC PLIC over converged candidate supports, on all pairs.
 
-    Ridge coefficients are on mean-loss scale. Refitting and IC sensitivity
-    use the same ridge. Exact group zeros define support, no posthoc threshold.
+    Diagonal ridge is supported. Exact group zeros define support, no posthoc threshold.
     Failed candidates are recorded and excluded; ties choose larger alpha.
     """
+    l2=design_path_ridge(D) if l2 is None else ridge_vector(l2,D.k); refit_ridge=design_refit_ridge(D,refit_ridge)
     if hac not in ("nw","politis"): raise ValueError("Invalid HAC method")
     criterion="plic_"+hac
-    if not np.isfinite([l2,refit_ridge,tol,refit_tol,alpha_min_ratio]).all() or min(l2,refit_ridge)<0 or min(tol,refit_tol)<=0 or min(max_iter,refit_max_iter,n_alphas)<1 or not 0<alpha_min_ratio<=1:
+    if not np.isfinite([tol,refit_tol,alpha_min_ratio]).all() or min(tol,refit_tol)<=0 or min(max_iter,refit_max_iter,n_alphas)<1 or not 0<alpha_min_ratio<=1:
         raise ValueError('Invalid selection settings')
-    if bandwidth is not None and (not isinstance(bandwidth,(int,np.integer)) or not 0<=bandwidth<D.N):
+    if bandwidth is not None and (not isinstance(bandwidth,(int,np.integer)) or not 0<=bandwidth<min(getattr(D,"trial_endpoint_counts",(D.N,)))):
         raise ValueError('Invalid bandwidth')
     ids,idx,w=_groups(D.k,groups,weights)
     lm=D.lambda_max(groups,weights)
@@ -76,12 +77,12 @@ def select_plic(D, groups=None, weights=None, *, alphas=None, n_alphas=81,
                     sub=D.restrict(cols)
                     try:
                         if len(cols):
-                            rf=sub.fit(alpha=0.,l2=refit_ridge,max_iter=refit_max_iter,tol=refit_tol)
+                            rf=sub.fit(alpha=0.,l2=refit_ridge[cols],max_iter=refit_max_iter,tol=refit_tol)
                             t=rf.x; rinfo=dict(refit_kkt=float(rf.kkt_residual),refit_iterations=int(rf.nit))
                             if not rf.success or not np.isfinite(t).all(): raise RuntimeError('Refit did not converge: '+str(rinfo))
                         else:
                             t=np.empty(0); rinfo=dict(refit_kkt=0.,refit_iterations=0)
-                        ic=sub.plic(t,ridge=refit_ridge,bandwidth=bandwidth,compute_politis=hac=="politis")
+                        ic=sub.plic(t,ridge=refit_ridge[cols],bandwidth=bandwidth,compute_politis=hac=="politis")
                         summary={k:float(ic[k]) for k in ('loglik','bias_iid','bias_nw','plic_iid','plic_nw','bias_politis','plic_politis','condition_number') if k in ic}
                         if not np.isfinite(list(summary.values())).all(): raise ValueError('Nonfinite PLIC diagnostics')
                         cache[key]=(t.copy(),dict(status='ok',bandwidth=int(ic['bandwidth']),politis_computed=ic['politis_computed'],**(dict(politis_bandwidth_max=int(ic['politis_bandwidth'].max()) if len(cols) else 0,politis_psd_clipped=ic['politis_psd_clipped'],politis_fallback_count=ic['politis_fallback_count']) if hac=='politis' else {}),**rinfo,**summary))

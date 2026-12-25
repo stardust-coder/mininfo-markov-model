@@ -6,6 +6,7 @@ from .artg import design
 
 
 class Objective:
+    is_artg = True
     def __init__(self, D, y, device='cpu'):
         self.device = device
         self.D, self.y = D, y
@@ -51,10 +52,12 @@ class Objective:
 
 
 def objectives(x, order, device, form="difference"):
+    from experiments.trial_data import lag_targets
     D=design(x,order,form)
-    y=np.stack([np.cos(x[order:]),np.sin(x[order:])],-1)
+    target=lag_targets(x,order)
+    y=np.stack([np.cos(target),np.sin(target)],-1)
     from .devices import assigned_devices
-    fs=[Objective(D,y[:,j],dev) for j,dev in enumerate(assigned_devices(device,x.shape[1]))]
+    fs=[Objective(D,y[:,j],dev) for j,dev in enumerate(assigned_devices(device,x.shape[-1]))]
     shared={}
     for f in fs:
         if f.device in shared: f.D=shared[f.device]
@@ -90,6 +93,7 @@ def quadratic(b,g,H,groups,alpha,tol,weights=None):
 
 
 def newton_path(fun,b,alpha,ridge,offset,groups,tol,max_iter,weights=None):
+    if ridge!=0: raise ValueError("AR-TG ridge is disabled")
     weights=np.ones(len(groups)) if weights is None else weights
     from .selection import kkt
     def penalty(z): return alpha*sum(w*np.linalg.norm(z[ids]) for ids,w in zip(groups,weights))

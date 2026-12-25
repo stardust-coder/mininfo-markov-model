@@ -12,6 +12,8 @@ from scipy.optimize import OptimizeResult
 @torch.no_grad()
 def fit_path(D, *, alpha, groups, weights, l2, x0, max_iter, tol,
              record_history=False, progress=None):
+    from .ridge import ridge_vector
+    l2 = ridge_vector(l2, D.k)
     opts=dict(alpha=alpha, groups=groups, weights=weights, l2=l2,
               tol=tol, record_history=record_history, progress=progress)
     # Avoid large dense curvature allocations or expensive matrix-free passes.
@@ -48,7 +50,7 @@ def fit_path(D, *, alpha, groups, weights, l2, x0, max_iter, tol,
             for _,_,M in sub.chunks():
                 z=M@xx
                 H+=M.T@((torch.sigmoid(z)*torch.sigmoid(-z))[:,None]*M)
-            H/=D.B; H=(H+H.T)*.5; H.diagonal().add_(l2)
+            H/=D.B; H=(H+H.T)*.5; H.diagonal().add_(D.tensor(l2)[cols])
             # Group-constant coordinate scale preserves the exact group prox.
             diag=torch.zeros_like(aw).scatter_reduce_(0,lab,H.diagonal(),reduce='amax',include_self=True)
             scale=torch.rsqrt(torch.clamp(diag,min=1e-12))[lab]
